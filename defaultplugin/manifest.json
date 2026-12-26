@@ -7,9 +7,12 @@
   "icon": "vmrm.png",
   "description": "Default themes and Java Edition 1.20.1 resource pack project types",
   "authors": [
-    "hina"
+    "VMRM"
   ],
   "page": "page.md",
+  "locales": {
+    "ja": "locales/ja.json"
+  },
   "permissions": [
     "registerThemes",
     "registerProjectTypes",
@@ -20,6 +23,7 @@
     "registerBrushes",
     "readMinecraft",
     "modrinth",
-    "registerAssets"
+    "registerAssets",
+    "runGradle"
   ]
 }

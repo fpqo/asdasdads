@@ -4,7 +4,7 @@ import type { PackData, TextureProjectSpec } from "../../defaultplugin/src/pack"
 import type { Texture } from "../../defaultplugin/src/layers";
 import { SAMPLE_MODELS } from "./samples";
 import { shaderSamples } from "./pbrSamples";
-import { uiIconsSpec } from "./uiIcons";
+import { UI_ICON, uiIconsSpec } from "./uiIcons";
 
 type PackExports = {
     textureProject(spec: TextureProjectSpec): ProjectType<PackData>,
@@ -16,6 +16,7 @@ type PackExports = {
 export default definePlugin({
     registerEvents(eventBus, api) {
         runtime.api = api;
+        api.icons.register({ uiIcons: UI_ICON });
         const pack = api.exports.get<PackExports>("vmrm.default", "pack");
         if (!pack) return;
         pack.addPackCommands([

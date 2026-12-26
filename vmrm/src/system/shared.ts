@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Shared } from "vmrm-sdk";
@@ -46,6 +46,48 @@ function ensureListening() {
         const b = bucket(e.payload.project);
         for (const [k, v] of Object.entries(e.payload.values)) if (!b.values.has(k)) setLocal(e.payload.project, k, v);
     });
+}
+
+function useIn<T>(b: Bucket, set: (key: string, value: unknown) => void, key: string, first: T): [T, (next: T | ((prev: T) => T)) => void] {
+    const initial = useRef(first).current;
+    const subscribe = useCallback((l: () => void) => {
+        let s = b.listeners.get(key);
+        if (!s) b.listeners.set(key, s = new Set());
+        s.add(l);
+        return () => { s!.delete(l); };
+    }, [b, key]);
+    const value = useSyncExternalStore(subscribe, () => (b.values.has(key) ? b.values.get(key) : initial) as T);
+    const update = useCallback((next: T | ((prev: T) => T)) => {
+        const prev = (b.values.has(key) ? b.values.get(key) : initial) as T;
+        set(key, typeof next === "function" ? (next as (p: T) => T)(prev) : next);
+    }, [b, key]);
+    return [value, update];
+}
+
+const memories = new Map<string, Shared>();
+
+export function tabMemory(project: string, doc: string): Shared {
+    const id = project + "\n" + doc;
+    const existing = memories.get(id);
+    if (existing) return existing;
+    const b: Bucket = { values: new Map(), listeners: new Map() };
+    const set = (key: string, value: unknown) => {
+        if (Object.is(b.values.get(key), value)) return;
+        b.values.set(key, value);
+        b.listeners.get(key)?.forEach(l => l());
+    };
+    const api: Shared = {
+        get: <T,>(key: string) => b.values.get(key) as T | undefined,
+        set,
+        use: <T,>(key: string, initial: T) => useIn(b, set, key, initial)
+    };
+    memories.set(id, api);
+    return api;
+}
+
+export function forgetTabs(project: string, open: string[]) {
+    const keep = new Set(open.map(d => project + "\n" + d));
+    for (const id of [...memories.keys()]) if (id.startsWith(project + "\n") && !keep.has(id)) memories.delete(id);
 }
 
 export function sharedFor(project: string): Shared {

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, rmSync, readdirSync, statSync } from "node:fs";
+import { deflateRawSync } from "node:zlib";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
-import { validateManifest, SDK_VERSION, PERMISSIONS } from "./shared.mjs";
+import { validateManifest, validateLocale, SDK_VERSION, PERMISSIONS } from "./shared.mjs";
 
 const SDK_DIR = dirname(fileURLToPath(import.meta.url));
 const APP_ID = "VMRM";
@@ -83,7 +84,7 @@ function options(dir, manifest) {
         platform: "browser",
         target: "es2022",
         jsx: "automatic",
-        loader: { ".svg": "text", ".png": "dataurl", ".vmbrush": "json" },
+        loader: { ".svg": "text", ".png": "dataurl", ".vmbrush": "json", ".vmbrushpack": "json", ".java": "text" },
         logLevel: "warning",
         plugins: [virtualPlugin]
     };
@@ -105,6 +106,20 @@ function copyStatic(dir, manifest) {
         mkdirSync(dirname(join(out, manifest.page)), { recursive: true });
         cpSync(page, join(out, manifest.page));
     }
+    for (const [lang, rel] of Object.entries(manifest.locales ?? {})) {
+        const file = join(dir, rel);
+        if (!existsSync(file)) fail("locale not found: " + rel);
+        let parsed;
+        try {
+            parsed = JSON.parse(readFileSync(file, "utf8"));
+        } catch (e) {
+            fail("locale " + lang + ": " + e.message);
+        }
+        const bad = validateLocale(parsed);
+        if (bad) fail("locale " + lang + " " + bad);
+        mkdirSync(dirname(join(out, rel)), { recursive: true });
+        writeFileSync(join(out, rel), JSON.stringify(parsed, null, 2));
+    }
 }
 
 function pluginsDir() {
@@ -120,6 +135,78 @@ function install(dir, manifest) {
     mkdirSync(target, { recursive: true });
     cpSync(join(dir, "dist"), target, { recursive: true });
     console.log("installed " + manifest.id + " -> " + target);
+}
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+});
+
+function crc32(buf) {
+    let c = 0xffffffff;
+    for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+}
+
+function listFiles(root, sub = "") {
+    return readdirSync(join(root, sub)).flatMap(name => {
+        const rel = sub ? sub + "/" + name : name;
+        return statSync(join(root, rel)).isDirectory() ? listFiles(root, rel) : [rel];
+    });
+}
+
+function zipFiles(root) {
+    const locals = [], centrals = [];
+    let offset = 0;
+    for (const rel of listFiles(root).sort()) {
+        const data = readFileSync(join(root, rel));
+        const packed = deflateRawSync(data, { level: 9 });
+        const name = Buffer.from(rel, "utf8");
+        const crc = crc32(data);
+        const head = Buffer.alloc(30);
+        head.writeUInt32LE(0x04034b50, 0);
+        head.writeUInt16LE(20, 4);
+        head.writeUInt16LE(0x0800, 6);
+        head.writeUInt16LE(8, 8);
+        head.writeUInt16LE(0, 10);
+        head.writeUInt16LE(0x21, 12);
+        head.writeUInt32LE(crc, 14);
+        head.writeUInt32LE(packed.length, 18);
+        head.writeUInt32LE(data.length, 22);
+        head.writeUInt16LE(name.length, 26);
+        head.writeUInt16LE(0, 28);
+        const central = Buffer.alloc(46);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(20, 4);
+        central.writeUInt16LE(20, 6);
+        central.writeUInt16LE(0x0800, 8);
+        central.writeUInt16LE(8, 10);
+        central.writeUInt16LE(0, 12);
+        central.writeUInt16LE(0x21, 14);
+        central.writeUInt32LE(crc, 16);
+        central.writeUInt32LE(packed.length, 20);
+        central.writeUInt32LE(data.length, 24);
+        central.writeUInt16LE(name.length, 28);
+        central.writeUInt32LE(offset, 42);
+        locals.push(head, name, packed);
+        centrals.push(central, name);
+        offset += head.length + name.length + packed.length;
+    }
+    const dirSize = centrals.reduce((n, b) => n + b.length, 0);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(centrals.length / 2, 8);
+    end.writeUInt16LE(centrals.length / 2, 10);
+    end.writeUInt32LE(dirSize, 12);
+    end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...locals, ...centrals, end]);
+}
+
+function pack(dir, manifest) {
+    const file = join(dir, manifest.id + "-" + manifest.version + ".vmrmplugin");
+    writeFileSync(file, zipFiles(join(dir, "dist")));
+    console.log("packed " + file);
 }
 
 async function build(dir) {
@@ -176,6 +263,7 @@ function scaffold(dir, id) {
             scripts: {
                 build: "vmrm-plugin build",
                 deploy: "vmrm-plugin install",
+                pack: "vmrm-plugin pack",
                 dev: "vmrm-plugin dev"
             },
             devDependencies: {
@@ -197,7 +285,7 @@ function scaffold(dir, id) {
             },
             include: ["src"]
         }, null, 2) + "\n",
-        ".gitignore": "node_modules\ndist\n",
+        ".gitignore": "node_modules\ndist\n*.vmrmplugin\n",
         "README.md": "# " + id + "\n",
         "src/index.tsx": [
             `import { definePlugin } from "vmrm-sdk";`,
@@ -232,6 +320,7 @@ const USAGE = `vmrm-plugin <command> [dir]
   new <dir> [id]   create a plugin project
   build [dir]      build into dir/dist
   install [dir]    build and copy into the VMRM plugins folder
+  pack [dir]       build into dir/<id>-<version>.vmrmplugin (drop it on VMRM's Plugins page)
   dev [dir]        rebuild and install on every change
   where            print the VMRM plugins folder
 
@@ -244,6 +333,7 @@ switch (command) {
     case "new": scaffold(dir, arg2); break;
     case "build": await build(dir); break;
     case "install": install(dir, await build(dir)); break;
+    case "pack": pack(dir, await build(dir)); break;
     case "dev": await dev(dir); break;
     case "where": console.log(pluginsDir()); break;
     default: console.log(USAGE); process.exit(command ? 1 : 0);

@@ -1,4 +1,4 @@
-import type { AssetSource, BrushDef, NewItem, PixelTool, PluginAiTool, ProjectInfo, ProjectType, RegisterContext, Theme } from "./vmrm";
+import type { AssetSource, BrushDef, NewItem, PanelEffect, PixelTool, PluginAiTool, ProjectInfo, ProjectType, RegisterContext, Theme } from "./vmrm";
 
 export type Events = {
     "addThemes": {
@@ -21,6 +21,9 @@ export type Events = {
     },
     "addAssets": {
         context: RegisterContext<AssetSource>
+    },
+    "addPanelEffects": {
+        context: RegisterContext<PanelEffect>
     },
     "projectOpened": {
         project: ProjectInfo

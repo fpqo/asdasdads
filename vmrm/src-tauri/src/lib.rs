@@ -8,9 +8,14 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
+mod gradle;
 mod icons;
 mod mcp;
+#[cfg(windows)]
+mod splash;
 mod store;
+mod theme_images;
+mod vmrm_build;
 
 pub fn mcp_bridge(args: &[String]) {
     mcp::bridge(args);
@@ -21,6 +26,7 @@ struct Granted {
     files: Mutex<HashSet<PathBuf>>,
     picked: Mutex<HashSet<PathBuf>>,
     folders: Mutex<HashSet<PathBuf>>,
+    java_packs: Mutex<HashSet<PathBuf>>,
 }
 
 #[derive(Deserialize)]
@@ -114,6 +120,83 @@ fn saved_folders(app: &AppHandle) -> Vec<PathBuf> {
 }
 
 #[tauri::command]
+fn write_settings(app: AppHandle, text: String) -> Result<(), String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let tmp = dir.join("settings.json.tmp");
+    fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, dir.join("settings.json")).map_err(|e| e.to_string())
+}
+
+fn files_file(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_config_dir().map(|d| d.join("files.json")).map_err(|e| e.to_string())
+}
+
+fn saved_files(app: &AppHandle) -> Vec<PathBuf> {
+    files_file(app)
+        .ok()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
+}
+
+#[tauri::command]
+fn remember_file(app: AppHandle, granted: State<'_, Granted>, path: String) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    if !granted.picked.lock().unwrap().contains(&path) {
+        return Err("file was not picked by the user".into());
+    }
+    let mut list: Vec<String> = saved_files(&app).into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let text = path.to_string_lossy().into_owned();
+    if !list.contains(&text) {
+        list.push(text);
+        let file = files_file(&app)?;
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::write(file, serde_json::to_string(&list).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn write_picked(app: AppHandle, granted: State<'_, Granted>, request: tauri::ipc::Request<'_>) -> Result<Option<String>, String> {
+    let (meta, data) = split_body(&request)?;
+    let path = PathBuf::from(meta.path.ok_or("path is missing")?);
+    if !granted.picked.lock().unwrap().contains(&path) {
+        return Err("file was not picked by the user".into());
+    }
+    let dir = path.parent().ok_or("invalid path")?;
+    let name = path.file_name().ok_or("invalid path")?.to_string_lossy().into_owned();
+    let mut backup = None;
+    if meta.backup.unwrap_or(false) && path.is_file() {
+        let bdir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("zip-backups");
+        fs::create_dir_all(&bdir).map_err(|e| e.to_string())?;
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "pack".into());
+        let ext = path.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "zip".into());
+        let target = bdir.join(format!("{stem}-{secs}.{ext}"));
+        fs::copy(&path, &target).map_err(|e| e.to_string())?;
+        backup = Some(target.to_string_lossy().into_owned());
+    }
+    let tmp = dir.join(format!(".{name}.vmrm-tmp"));
+    fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    if let Err(e) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        let busy = |e: &std::io::Error| matches!(e.raw_os_error(), Some(5) | Some(32) | Some(33));
+        if !busy(&e) {
+            return Err(e.to_string());
+        }
+        let mut f = fs::OpenOptions::new().write(true).truncate(true).open(&path).map_err(|e| if busy(&e) { "in use".to_string() } else { e.to_string() })?;
+        std::io::Write::write_all(&mut f, data).map_err(|e| e.to_string())?;
+    }
+    Ok(backup)
+}
+
+#[tauri::command]
 fn remember_folder(app: AppHandle, granted: State<'_, Granted>, root: String) -> Result<(), String> {
     let root = granted_folder(&granted, &root)?;
     let mut list: Vec<String> = saved_folders(&app).into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
@@ -153,6 +236,7 @@ fn list_dir(granted: State<'_, Granted>, root: String, path: String) -> Result<O
 struct WriteMeta {
     path: Option<String>,
     root: Option<String>,
+    backup: Option<bool>,
     overwrite: Option<bool>,
     files: Option<Vec<(String, usize)>>,
 }
@@ -230,6 +314,56 @@ fn bedrock_dev_pack(granted: State<'_, Granted>, name: String, reset: bool) -> R
     Ok(dir.to_string_lossy().into_owned())
 }
 
+fn java_dev_root() -> Option<PathBuf> {
+    if cfg!(debug_assertions) {
+        if let Some(dir) = std::env::var_os("VMRM_TEST_JAVA") {
+            return (dir != "none").then(|| PathBuf::from(dir));
+        }
+    }
+    let game = PathBuf::from(std::env::var_os("APPDATA")?).join(".minecraft");
+    game.is_dir().then(|| game.join("resourcepacks"))
+}
+
+fn resource_packs_in(root: PathBuf) -> Result<PathBuf, String> {
+    let name = root.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if name == "resourcepacks" {
+        return Ok(root);
+    }
+    let mut games = vec![root.join(".minecraft"), root.join("minecraft"), root.join("run")];
+    if matches!(name.as_str(), ".minecraft" | "minecraft" | "run") || root.join("options.txt").is_file() {
+        games.insert(0, root.clone());
+    }
+    if let Some(p) = std::iter::once(root.join("resourcepacks")).chain(games.iter().map(|g| g.join("resourcepacks"))).find(|p| p.is_dir()) {
+        return Ok(p);
+    }
+    games.into_iter().find(|g| g.is_dir()).map(|g| g.join("resourcepacks")).ok_or_else(|| "No game folder was found here.".to_string())
+}
+
+#[tauri::command]
+fn java_dev_pack(granted: State<'_, Granted>, name: String, reset: bool, root: Option<String>) -> Result<String, String> {
+    if !name.starts_with("VMRM_") || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err("invalid name".into());
+    }
+    let base = match root {
+        Some(root) => {
+            let root = granted_folder(&granted, &root)?;
+            if !root.is_dir() {
+                return Err("The folder was not found.".into());
+            }
+            resource_packs_in(root)?
+        }
+        None => java_dev_root().ok_or("Minecraft Java Edition was not found.")?,
+    };
+    let dir = base.join(&name);
+    if reset && dir.is_dir() {
+        fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    granted.folders.lock().unwrap().insert(dir.clone());
+    granted.java_packs.lock().unwrap().insert(dir.clone());
+    Ok(dir.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 fn work_folder(app: AppHandle, granted: State<'_, Granted>, name: String, reset: bool) -> Result<String, String> {
     if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
@@ -245,14 +379,19 @@ fn work_folder(app: AppHandle, granted: State<'_, Granted>, name: String, reset:
 }
 
 #[tauri::command]
-fn remove_files(granted: State<'_, Granted>, root: String, paths: Vec<String>) -> Result<u32, String> {
+fn remove_files(app: AppHandle, granted: State<'_, Granted>, root: String, paths: Vec<String>) -> Result<u32, String> {
     let root = granted_folder(&granted, &root)?;
+    let work = app.path().app_local_data_dir().is_ok_and(|d| {
+        let base = d.join("files");
+        root.starts_with(&base) && root != base
+    });
     let dev = in_bedrock_dev(&root);
+    let java = granted.java_packs.lock().unwrap().contains(&root);
     let mut removed = 0;
     for path in paths {
         let target = safe_join(&root, &path).ok_or(format!("invalid path: {path}"))?;
         let ext = target.extension().and_then(|e| e.to_str());
-        if !matches!(ext, Some("java" | "kt")) && !(dev && matches!(ext, Some("png" | "tga" | "json"))) {
+        if !work && !matches!(ext, Some("java" | "kt")) && !(dev && matches!(ext, Some("png" | "tga" | "json"))) && !(java && matches!(ext, Some("png" | "json" | "mcmeta"))) {
             return Err(format!("invalid path: {path}"));
         }
         if target.is_file() && fs::remove_file(&target).is_ok() {
@@ -296,11 +435,11 @@ fn read_text(granted: State<'_, Granted>, root: String, path: String) -> Result<
 #[tauri::command]
 fn mod_root(granted: State<'_, Granted>, root: String) -> Result<String, String> {
     let picked = granted_folder(&granted, &root)?;
-    let manifest = |res: &Path| ["META-INF/mods.toml", "META-INF/neoforge.mods.toml", "fabric.mod.json"].iter().any(|m| res.join(m).is_file());
-    let below = ["", "src", "src/main", "src/main/resources", "src/main/resources/META-INF"];
+    let manifest = |res: &Path| ["META-INF/mods.toml", "META-INF/neoforge.mods.toml", "fabric.mod.json", "mcmod.info"].iter().any(|m| res.join(m).is_file());
+    let below = ["", "src", "src/main", "src/main/resources", "src/main/resources/META-INF", "src/main/templates", "src/main/templates/META-INF"];
     let mut found: Option<PathBuf> = None;
     for dir in picked.ancestors().take(5) {
-        if !manifest(&dir.join("src/main/resources")) {
+        if !manifest(&dir.join("src/main/resources")) && !manifest(&dir.join("src/main/templates")) {
             continue;
         }
         let rel = picked.strip_prefix(dir).map(|r| r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")).unwrap_or_default();
@@ -380,6 +519,44 @@ fn read_picked(granted: State<'_, Granted>, path: String) -> Result<tauri::ipc::
     fs::read(path).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn clipboard_files(granted: State<'_, Granted>, extensions: Vec<String>) -> Vec<String> {
+    let exts: Vec<String> = extensions.iter().map(|e| e.to_ascii_lowercase()).collect();
+    let mut picked = granted.picked.lock().unwrap();
+    read_clipboard_files()
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| exts.contains(&e.to_string_lossy().to_ascii_lowercase())))
+        .map(|p| {
+            let text = p.to_string_lossy().into_owned();
+            picked.insert(p);
+            text
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn read_clipboard_files() -> Vec<String> {
+    clipboard_win::get_clipboard(clipboard_win::formats::FileList).unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+fn read_clipboard_files() -> Vec<String> {
+    Vec::new()
+}
+
+#[tauri::command]
+fn picked_exists(granted: State<'_, Granted>, paths: Vec<String>) -> Vec<bool> {
+    let picked = granted.picked.lock().unwrap();
+    paths
+        .into_iter()
+        .map(|p| {
+            let p = PathBuf::from(p);
+            picked.contains(&p) && p.is_file()
+        })
+        .collect()
+}
+
 #[derive(Serialize)]
 struct OpenedText {
     name: String,
@@ -420,6 +597,7 @@ struct PluginFiles {
     main: Option<String>,
     icon: Option<Vec<u8>>,
     page: Option<String>,
+    locales: HashMap<String, String>,
 }
 
 fn plugins_root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -478,6 +656,26 @@ fn read_plugin(dir: &Path) -> PluginFiles {
             .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")))
             .filter(|p| fs::metadata(p).is_ok_and(|m| m.len() <= 512 * 1024))
             .and_then(|p| fs::read_to_string(p).ok()),
+        locales: value
+            .as_ref()
+            .and_then(|v| v.get("locales"))
+            .and_then(|v| v.as_object())
+            .map(|o| {
+                o.iter()
+                    .take(100)
+                    .filter_map(|(lang, rel)| {
+                        let path = safe_join(dir, rel.as_str()?)?;
+                        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+                            return None;
+                        }
+                        if !fs::metadata(&path).is_ok_and(|m| m.len() <= 2 * 1024 * 1024) {
+                            return None;
+                        }
+                        Some((lang.clone(), fs::read_to_string(path).ok()?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         manifest,
     }
 }
@@ -488,7 +686,7 @@ fn scan_plugins(app: AppHandle) -> Result<Vec<PluginFiles>, String> {
     let mut out: Vec<PluginFiles> = fs::read_dir(&root)
         .map_err(|e| e.to_string())?
         .filter_map(|e| e.ok())
-        .filter(|e| e.path().is_dir())
+        .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
         .map(|e| read_plugin(&e.path()))
         .collect();
     out.sort_by(|a, b| a.dir.cmp(&b.dir));
@@ -511,15 +709,116 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+const PLUGIN_ARCHIVE_LIMIT: u64 = 256 * 1024 * 1024;
+
+fn is_plugin_archive(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("vmrmplugin") || e.eq_ignore_ascii_case("zip"))
+            .unwrap_or(false)
+}
+
+fn unpack_plugin(file: &Path, to: &Path) -> Result<(), String> {
+    let mut zip = zip::ZipArchive::new(fs::File::open(file).map_err(|e| e.to_string())?).map_err(|_| "not a plugin archive")?;
+    let mut names = vec![];
+    for i in 0..zip.len() {
+        let entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        if let Some(p) = entry.enclosed_name() {
+            names.push(p.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    let manifest = names
+        .iter()
+        .filter(|n| *n == "manifest.json" || n.ends_with("/manifest.json"))
+        .min_by_key(|n| n.matches('/').count())
+        .ok_or("manifest.json not found")?;
+    let prefix = manifest[..manifest.len() - "manifest.json".len()].to_string();
+    let mut total = 0u64;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = entry.enclosed_name() else { continue };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        let Some(inner) = rel.strip_prefix(&prefix) else { continue };
+        if inner.is_empty() {
+            continue;
+        }
+        let out = to.join(inner);
+        if entry.is_dir() {
+            fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            continue;
+        }
+        total += entry.size();
+        if total > PLUGIN_ARCHIVE_LIMIT {
+            return Err("plugin archive is too large".into());
+        }
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut file = fs::File::create(&out).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut file).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
-fn install_plugin(app: AppHandle, path: String) -> Result<String, String> {
+fn plugin_manifest(path: String) -> Result<String, String> {
     let mut source = PathBuf::from(path);
+    if is_plugin_archive(&source) {
+        let mut zip = zip::ZipArchive::new(fs::File::open(&source).map_err(|e| e.to_string())?).map_err(|_| "not a plugin archive")?;
+        let mut names = vec![];
+        for i in 0..zip.len() {
+            let entry = zip.by_index(i).map_err(|e| e.to_string())?;
+            if let Some(p) = entry.enclosed_name() {
+                names.push((i, p.to_string_lossy().replace('\\', "/")));
+            }
+        }
+        let (index, _) = names
+            .iter()
+            .filter(|(_, n)| n == "manifest.json" || n.ends_with("/manifest.json"))
+            .min_by_key(|(_, n)| n.matches('/').count())
+            .ok_or("manifest.json not found")?;
+        let mut entry = zip.by_index(*index).map_err(|e| e.to_string())?;
+        if entry.size() > 1 << 20 {
+            return Err("manifest.json is too large".into());
+        }
+        let mut text = String::new();
+        entry.read_to_string(&mut text).map_err(|e| e.to_string())?;
+        return Ok(text);
+    }
     if source.is_file() {
         source = source.parent().ok_or("invalid path")?.to_path_buf();
     }
     if source.join("dist").join("manifest.json").is_file() {
         source = source.join("dist");
     }
+    fs::read_to_string(source.join("manifest.json")).map_err(|_| "manifest.json not found".into())
+}
+
+#[tauri::command]
+fn install_plugin(app: AppHandle, path: String) -> Result<String, String> {
+    let mut source = PathBuf::from(path);
+    if is_plugin_archive(&source) {
+        let staging = plugins_root(&app)?.join(".installing");
+        if staging.exists() {
+            fs::remove_dir_all(&staging).map_err(|e| e.to_string())?;
+        }
+        let result = unpack_plugin(&source, &staging).and_then(|_| place_plugin(&app, &staging));
+        if staging.exists() {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        return result;
+    }
+    if source.is_file() {
+        source = source.parent().ok_or("invalid path")?.to_path_buf();
+    }
+    if source.join("dist").join("manifest.json").is_file() {
+        source = source.join("dist");
+    }
+    place_plugin(&app, &source)
+}
+
+fn place_plugin(app: &AppHandle, source: &Path) -> Result<String, String> {
     let text = fs::read_to_string(source.join("manifest.json")).map_err(|_| "manifest.json not found")?;
     let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let id = value
@@ -769,6 +1068,29 @@ fn jar_read(jars: State<'_, Jars>, jar: String, path: String) -> Result<tauri::i
         let mut bytes = Vec::with_capacity(entry.size() as usize);
         entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
         Ok(tauri::ipc::Response::new(bytes))
+    })
+}
+
+#[tauri::command]
+fn jar_model(jars: State<'_, Jars>, jar: String, id: String) -> Result<Option<String>, String> {
+    let (ns, rel) = id.split_once(':').unwrap_or(("minecraft", id.as_str()));
+    let ok = !rel.contains("..")
+        && !rel.starts_with('/')
+        && valid_namespace(ns)
+        && !rel.is_empty()
+        && rel.chars().all(|c| c.is_ascii_alphanumeric() || "_-./".contains(c));
+    if !ok {
+        return Err(format!("invalid model: {id}"));
+    }
+    let full = format!("assets/{ns}/models/{rel}.json");
+    with_jar(&jars, &jar, |zip| {
+        let Ok(mut entry) = zip.by_name(&full) else { return Ok(None) };
+        if entry.size() > 4 * 1024 * 1024 {
+            return Err("file is too large".into());
+        }
+        let mut text = String::new();
+        entry.read_to_string(&mut text).map_err(|e| e.to_string())?;
+        Ok(Some(text))
     })
 }
 
@@ -1131,7 +1453,151 @@ fn jar_meta(jars: State<'_, Jars>, jar: String) -> Result<JarMeta, String> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[cfg(windows)]
+fn dwm_set(w: &tauri::WebviewWindow, attr: u32, on: bool) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(hwnd: *mut std::ffi::c_void, attr: u32, value: *const std::ffi::c_void, size: u32) -> i32;
+    }
+    if let Ok(h) = w.hwnd() {
+        let v: i32 = on as i32;
+        unsafe { DwmSetWindowAttribute(h.0 as *mut std::ffi::c_void, attr, &v as *const i32 as *const std::ffi::c_void, 4) };
+    }
+}
+
+#[cfg(windows)]
+fn cloak(w: &tauri::WebviewWindow, on: bool) {
+    if on {
+        dwm_set(w, 3, true);
+    }
+    dwm_set(w, 13, on);
+}
+
+fn splash_open() -> bool {
+    #[cfg(windows)]
+    return splash::is_open();
+    #[cfg(not(windows))]
+    return false;
+}
+
+fn reveal(app: &AppHandle) {
+    let open = splash_open();
+    if let Some(main) = app.get_webview_window("main") {
+        #[cfg(windows)]
+        cloak(&main, false);
+        if open || !main.is_visible().unwrap_or(true) {
+            let _ = main.show();
+            let _ = main.set_focus();
+        }
+        #[cfg(windows)]
+        if !open {
+            dwm_set(&main, 3, false);
+        }
+    }
+    #[cfg(windows)]
+    if open {
+        let h = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let a = h.clone();
+            let _ = h.run_on_main_thread(move || {
+                splash::close();
+                if let Some(main) = a.get_webview_window("main") {
+                    dwm_set(&main, 3, false);
+                }
+            });
+        });
+    }
+}
+
+#[derive(Default)]
+struct Reveals {
+    next: std::sync::atomic::AtomicU64,
+    windows: Mutex<HashMap<String, (u64, bool)>>,
+}
+
+fn reveal_label(app: &AppHandle, label: &str) {
+    {
+        let state = app.state::<Reveals>();
+        let mut map = state.windows.lock().unwrap();
+        let entry = map.entry(label.to_string()).or_insert((0, false));
+        if entry.1 {
+            return;
+        }
+        entry.1 = true;
+    }
+    let Some(w) = app.get_webview_window(label) else { return };
+    #[cfg(windows)]
+    cloak(&w, false);
+    let _ = w.show();
+    let _ = w.set_focus();
+    let _ = tauri::Emitter::emit(app, "vmrm://revealed", label);
+    #[cfg(windows)]
+    {
+        let h = app.clone();
+        let l = label.to_string();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let a = h.clone();
+            let _ = h.run_on_main_thread(move || {
+                if let Some(w) = a.get_webview_window(&l) {
+                    dwm_set(&w, 3, false);
+                }
+            });
+        });
+    }
+}
+
+#[tauri::command]
+fn cloak_window(app: AppHandle, label: String) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let id = {
+            let state = h.state::<Reveals>();
+            let mut map = state.windows.lock().unwrap();
+            if map.get(&label).is_some_and(|e| e.1) {
+                return;
+            }
+            let id = state.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            map.insert(label.clone(), (id, false));
+            id
+        };
+        #[cfg(windows)]
+        if let Some(w) = h.get_webview_window(&label) {
+            cloak(&w, true);
+            let _ = w.show();
+        }
+        let a = h.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            let b = a.clone();
+            let _ = a.run_on_main_thread(move || {
+                let pending = b.state::<Reveals>().windows.lock().unwrap().get(&label) == Some(&(id, false));
+                if pending {
+                    reveal_label(&b, &label);
+                }
+            });
+        });
+    });
+}
+
+#[tauri::command]
+fn reveal_window(app: AppHandle, window: tauri::WebviewWindow) {
+    let label = window.label().to_string();
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if label == "main" {
+            reveal(&h)
+        } else {
+            reveal_label(&h, &label)
+        }
+    });
+}
+
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    splash::show(&context.config().identifier);
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
@@ -1140,29 +1606,57 @@ pub fn run() {
         .manage(Granted::default())
         .manage(Jars::default())
         .manage(mcp::Mcp::default())
-        .on_window_event(|w, e| {
-            if let tauri::WindowEvent::Destroyed = e {
+        .manage(Reveals::default())
+        .manage(gradle::Gradle::default())
+        .on_window_event(|w, e| match e {
+            tauri::WindowEvent::Destroyed => {
+                w.state::<Reveals>().windows.lock().unwrap().remove(w.label());
                 mcp::window_closed(w.app_handle(), w.label());
             }
+            tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                w.state::<Granted>().picked.lock().unwrap().extend(paths.iter().filter(|p| p.is_file()).cloned());
+            }
+            _ => {}
         })
         .setup(|app| {
             let saved = saved_folders(app.handle());
             app.state::<Granted>().folders.lock().unwrap().extend(saved.into_iter().filter(|p| p.is_dir()));
+            let files = saved_files(app.handle());
+            app.state::<Granted>().picked.lock().unwrap().extend(files.into_iter().filter(|p| p.is_file()));
             mcp::init(app.handle());
+            if let Some(main) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                cloak(&main, true);
+                let _ = main.show();
+            }
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                if splash_open() {
+                    let h = handle.clone();
+                    let _ = handle.run_on_main_thread(move || reveal(&h));
+                }
+            });
             if app.config().plugins.0.contains_key("updater") {
                 app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            reveal_window,
+            cloak_window,
             pick_save_path,
             pick_folder,
             remember_folder,
+            remember_file,
+            write_picked,
+            write_settings,
             list_dir,
             write_file,
             write_tree,
             remove_files,
             bedrock_dev_pack,
+            java_dev_pack,
             work_folder,
             minecraft_download,
             bedrock_get,
@@ -1171,21 +1665,32 @@ pub fn run() {
             reveal_path,
             read_bytes,
             gradle_root_properties,
+            gradle::gradle_run,
+            gradle::gradle_stop,
+            vmrm_build::vmrm_build,
+            theme_images::theme_image_put,
+            theme_images::theme_image,
+            theme_images::theme_images_keep,
+            gradle::gradle_javas,
             mod_root,
             installed_packs,
             icons::icon_overrides,
             icons::icon_pick,
             icons::icon_remove,
             icons::icon_write,
+            icons::splash_store,
             icons::icon_templates,
             icons::icons_open_dir,
             open_text_file,
             pick_file,
             read_picked,
+            clipboard_files,
+            picked_exists,
             minecraft_jars,
             pick_jar,
             jar_textures,
             jar_read,
+            jar_model,
             jar_pack_icon,
             open_notices,
             jar_particles,
@@ -1196,12 +1701,15 @@ pub fn run() {
             mod_remove,
             scan_plugins,
             install_plugin,
+            plugin_manifest,
             remove_plugin,
             open_plugins_dir,
             store::project_list,
             store::project_header,
             store::project_load,
             store::project_save,
+            store::chunks_missing,
+            store::chunks_put,
             mcp::mcp_status,
             mcp::mcp_set,
             mcp::mcp_regen_token,
@@ -1209,6 +1717,11 @@ pub fn run() {
             mcp::mcp_unregister,
             mcp::mcp_reply
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(context)
+        .expect("error while running tauri application")
+        .run(|app, e| {
+            if let tauri::RunEvent::Exit = e {
+                gradle::stop_all(app);
+            }
+        });
 }

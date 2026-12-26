@@ -10,10 +10,14 @@ import ToggleLess from "./assets/toggleLess.svg?react";
 import Minimize from "./assets/minimize.svg?react";
 import { loadSettings, reloadSettings } from "./system/settings";
 import { loadPlugins } from "./system/plugin/loader";
+import { foldLegacyModes } from "./system/keys";
+import { loadOpened } from "./system/recent";
 import { loadProjects, openProject, readProject, reloadProject } from "./system/projects";
 import { EVENTS, onEvent, parseLocation } from "./system/windows";
 import PanelWindow from "./workspace/PanelWindow";
 import Workspace from "./workspace/Workspace";
+import { finishLoad, Loading, loadState, setLoad, setLoadName, whenSettled, type LoadStage } from "./workspace/Loading";
+import { invoke } from "@tauri-apps/api/core";
 import { watchTheme } from "./system/theme";
 import { errorText, showNotice } from "./system/store";
 import { iconOverrides, loadIcons, registerIcons, watchIcons } from "./system/icons";
@@ -23,27 +27,12 @@ import { installUpdate, pendingUpdate } from "./system/update";
 import { startWindowMcp } from "./system/mcp";
 import "./Variables.css";
 import "./Default.css";
+import { installTooltips } from "./ui/tooltip";
+import { MARK } from "./ui/mark";
+import { SPLASH, SPLASH_SVG, watchSplash } from "./system/splash";
 
 const appWindow = getCurrentWindow();
 
-const GLYPHS: Record<string, string[]> = {
-  V: ["1...1", "1...1", "1...1", ".1.1.", "..1.."],
-  M: ["1...1", "11.11", "1.1.1", "1...1", "1...1"],
-  R: ["111.", "1..1", "111.", "1.1.", "1..1"]
-};
-
-function markCells() {
-  const cells: { x: number, y: number }[] = [];
-  let left = 0;
-  for (const ch of "VMRM") {
-    const g = GLYPHS[ch];
-    g.forEach((row, y) => [...row].forEach((c, x) => { if (c === "1") cells.push({ x: left + x, y }); }));
-    left += g[0].length + 1;
-  }
-  return { cells, w: left - 1, h: 5 };
-}
-
-const MARK = markCells();
 const MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${MARK.w + 1} 6">` + MARK.cells.map(c => `<rect x="${c.x}" y="${c.y}" width="1" height="1" fill="currentColor"/>`).join("") + "</svg>";
 const LINES_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect x="3" width="1" height="1" fill="currentColor"/><rect x="2" y="1" width="1" height="1" fill="currentColor"/><rect x="1" y="2" width="1" height="1" fill="currentColor"/><rect y="3" width="1" height="1" fill="currentColor"/></svg>`;
 
@@ -112,7 +101,7 @@ function TitleBar({ title }: { title: string }) {
   }, []);
   return (
     <div style={{
-      backgroundColor: "var(--decorationBackground)",
+      background: "var(--paint-frame, var(--glass-deco))",
       height: "30px",
       width: "100%",
       userSelect: "none",
@@ -194,53 +183,125 @@ function TitleBar({ title }: { title: string }) {
   );
 }
 
+function LoadingTitle() {
+  const s = useStore(loadState);
+  return <TitleBar title={s?.name ? s.name + " - VMRM" : "VMRM"} />;
+}
+
+function Ready({ wait }: { wait?: boolean }) {
+  useEffect(() => {
+    if (!wait) {
+      finishLoad();
+      return;
+    }
+    const t = setTimeout(finishLoad, 8000);
+    return () => clearTimeout(t);
+  }, []);
+  return null;
+}
+
+let revealed = false;
+
+function Reveal({ settle }: { settle?: boolean }) {
+  useEffect(() => {
+    if (revealed) return;
+    revealed = true;
+    const painted = () => new Promise<void>(r => { requestAnimationFrame(() => requestAnimationFrame(() => r())); setTimeout(r, 500); });
+    (settle ? Promise.race([whenSettled(150, 1500).then(painted), new Promise<void>(r => setTimeout(r, 1700))]) : painted())
+      .then(() => invoke("reveal_window"))
+      .catch(() => { });
+  }, []);
+  return null;
+}
+
+function sideWheel(e: WheelEvent) {
+  if (e.defaultPrevented || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
+  const d = e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+  if (!d || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+  let el = e.target instanceof Element ? e.target as HTMLElement : null;
+  if (el?.closest("input, select, textarea")) return;
+  for (; el && el !== document.body; el = el.parentElement) {
+    const s = getComputedStyle(el);
+    if (/(auto|scroll)/.test(s.overflowY) && el.scrollHeight > el.clientHeight + 1) return;
+    if (/(auto|scroll)/.test(s.overflowX) && el.scrollWidth > el.clientWidth + 1) {
+      e.preventDefault();
+      el.scrollLeft += d;
+      return;
+    }
+  }
+}
+
 async function boot() {
   window.addEventListener("contextmenu", e => e.preventDefault());
+  window.addEventListener("wheel", sideWheel, { passive: false });
+  installTooltips();
   const version = await getVersion().catch(() => "");
   const { project: projectId, panel: panelId } = parseLocation();
-  registerIcons("vmrm", { ...hostIconSvgs, titlebarMark: MARK_SVG, titlebarLines: LINES_SVG });
+  registerIcons("vmrm", { ...hostIconSvgs, titlebarMark: MARK_SVG, titlebarLines: LINES_SVG, [SPLASH]: SPLASH_SVG });
   watchIcons();
-  const steps: [string, () => Promise<void>][] = [
-    ["Settings", loadSettings],
-    ["Icons", loadIcons],
-    ["Plugins", loadPlugins]
+  const steps: [string, () => Promise<void>, LoadStage][] = [
+    ["Settings", loadSettings, "settings"],
+    ["Icons", loadIcons, "icons"],
+    ["Plugins", loadPlugins, "plugins"]
   ];
-  if (!projectId) steps.push(["Projects", loadProjects]);
-  for (const [name, step] of steps) {
+  if (!projectId) steps.push(["Projects", async () => { await loadProjects(); await loadOpened(); }, "plugins"]);
+  const root = ReactDOM.createRoot(document.getElementById("root")!);
+  const loading = !!projectId && !panelId;
+  if (loading) {
+    setLoad("settings");
+    invoke<{ name: string } | null>("project_header", { id: projectId }).then(h => { if (h) setLoadName(h.name); }).catch(() => { });
+    root.render(
+      <React.StrictMode>
+        <LoadingTitle />
+        <Loading />
+        <Reveal />
+      </React.StrictMode>
+    );
+  }
+  for (const [name, step, stage] of steps) {
+    if (loading) setLoad(stage);
     try {
       await step();
     } catch (e) {
       showNotice(`${name} could not be loaded: ${errorText(e)}`);
     }
   }
+  await foldLegacyModes().catch(() => { });
   watchTheme();
   onEvent(EVENTS.settingsChanged, () => { reloadSettings(); });
-  const root = ReactDOM.createRoot(document.getElementById("root")!);
   if (projectId && panelId) {
     const project = await readProject(projectId) ?? undefined;
     root.render(
       <React.StrictMode>
         <PanelWindow project={project} panelId={panelId} TitleBar={TitleBar} />
+        <Reveal settle />
       </React.StrictMode>
     );
     return;
   }
   if (projectId) {
-    const project = await openProject(projectId);
+    setLoad("read");
+    const project = await openProject(projectId, true, (stage, done, total) => setLoad(stage, done, total));
+    setLoad("open");
+    await new Promise(r => setTimeout(r, 30));
     root.render(
       <React.StrictMode>
         <TitleBar title={project ? project.name + " - VMRM" : "VMRM"} />
         {project ? <Workspace project={project} /> : <div className="centerMessage">Project not found.</div>}
+        <Loading />
+        <Ready wait={!!project} />
       </React.StrictMode>
     );
     return;
   }
   onEvent<{ id?: string }>(EVENTS.projectsChanged, p => { (p?.id ? reloadProject(p.id) : loadProjects()).catch(() => { }); });
   startWindowMcp();
+  watchSplash();
   root.render(
     <React.StrictMode>
       <TitleBar title="VMRM" />
       <App version={version} />
+      <Reveal />
     </React.StrictMode>
   );
 }

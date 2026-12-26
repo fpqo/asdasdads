@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { DocumentProps } from "vmrm-sdk";
 import { compositeLayers, newLayer, toImageData, type Texture } from "./layers";
 import { checkerStore } from "./runtime";
 import { remember, updateTexture } from "./texture";
 import { canResize, editUv, rotateUv, type Face, type FaceInfo, type Geometry, type ModelEntry, type Rect, type UvRef } from "./models";
-import { polygonMask } from "./selection";
+import { polyCells } from "./selection";
 import { rememberModel, setModelSource } from "./ModelDoc";
 import { IconButton } from "./icons";
 import type { PackData } from "./pack";
 import { KeyActions } from "./actions";
+import { L } from "./i18n";
 
 const DIR_COLORS: Record<Face | "none", number> = {
     north: 0xd9534fff, south: 0x4a90d9ff, east: 0x5cb85cff, west: 0xe0c341ff, up: 0xe8e8e8ff, down: 0x7a7a7aff, none: 0xb070d0ff
@@ -21,16 +22,20 @@ function shade(v: number, k: number) {
 
 export function templatePixels(geo: Geometry, slot: number, w: number, h: number) {
     const px = new Array(w * h).fill(0);
+    const m = new Uint8Array(w * h);
+    const cells: number[] = [];
     for (const f of geo.faces) {
         if (f.slot !== slot) continue;
-        const m = polygonMask(w, h, f.poly.map(([u, v]) => [u * w, v * h] as [number, number]));
+        cells.length = 0;
+        polyCells(w, h, f.poly.map(([u, v]) => [u * w, v * h] as [number, number]), cells);
+        for (const i of cells) m[i] = 1;
         const c = DIR_COLORS[f.dir ?? "none"];
-        for (let i = 0; i < m.length; i++) {
-            if (!m[i]) continue;
+        for (const i of cells) {
             const x = i % w, y = (i / w) | 0;
             const edge = x === 0 || y === 0 || x === w - 1 || y === h - 1 || !m[i - 1] || !m[i + 1] || !m[i - w] || !m[i + w];
             px[i] = edge ? shade(c, .62) : c;
         }
+        for (const i of cells) m[i] = 0;
     }
     return px;
 }
@@ -46,12 +51,13 @@ export function groupOf(geo: Geometry, index: number) {
 }
 
 type Drag =
-    | { kind: "move", start: [number, number], source: string, faces: FaceInfo[], applied: [number, number] }
+    | { kind: "move", start: [number, number], source: string, faces: FaceInfo[], indices: number[], range: [number, number, number, number], applied: [number, number] }
     | { kind: "corner", corner: number, source: string, face: FaceInfo, applied: string };
 
-export function UvView({ ctx, geo, entry, slot, tex, selected, setSelected, hidden }: {
+export function UvView({ ctx, geo, entry, slot, tex, selected, setSelected, hidden, preview }: {
     ctx: DocumentProps<PackData>, geo: Geometry, entry: ModelEntry, slot: number, tex: Texture | null,
-    selected: number[], setSelected: (s: number[]) => void, hidden: Uint8Array
+    selected: number[], setSelected: (s: number[]) => void, hidden: Uint8Array,
+    preview?: (faces: number[] | null, du: number, dv: number) => void
 }) {
     const canvas = useRef<HTMLCanvasElement>(null);
     const svg = useRef<SVGSVGElement>(null);
@@ -107,7 +113,12 @@ export function UvView({ ctx, geo, entry, slot, tex, selected, setSelected, hidd
     }, []);
     const size = { width: w * scale, height: h * scale };
     const faces = useMemo(() => geo.faces.map((f, i) => ({ f, i })).filter(x => x.f.slot === slot && !hidden[x.f.part]), [geo, slot, hidden]);
-    const one = selected.length && selected.every(i => groupOf(geo, selected[0]).includes(i)) ? geo.faces[selected[0]] : null;
+    const chosen = useMemo(() => new Set(selected), [selected]);
+    const one = useMemo(() => {
+        if (!selected.length) return null;
+        const group = new Set(groupOf(geo, selected[0]));
+        return selected.every(i => group.has(i)) ? geo.faces[selected[0]] : null;
+    }, [geo, selected]);
     const handles = one && canResize(one) && one.rect && selected.length === 1 ? one.rect : null;
 
     function texel(e: { clientX: number, clientY: number }): [number, number] {
@@ -125,8 +136,28 @@ export function UvView({ ctx, geo, entry, slot, tex, selected, setSelected, hidd
         setSelected(next);
         if (!next.includes(index)) return;
         svg.current!.setPointerCapture(e.pointerId);
-        drag.current = { kind: "move", start: texel(e), source: entry.source, faces: next.map(i => geo.faces[i]), applied: [0, 0] };
+        const faces = next.map(i => geo.faces[i]);
+        const range: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+        for (const f of faces) for (const [u, v] of f.poly) {
+            range[0] = Math.min(range[0], u * w);
+            range[1] = Math.min(range[1], v * h);
+            range[2] = Math.max(range[2], u * w);
+            range[3] = Math.max(range[3], v * h);
+        }
+        drag.current = { kind: "move", start: texel(e), source: entry.source, faces, indices: next, range, applied: [0, 0] };
     }
+
+    const faceDown = useRef(downFace);
+    faceDown.current = downFace;
+    const polygons = useMemo(() => faces.map(({ f, i }) => {
+        const on = chosen.has(i);
+        return (
+            <polygon key={i} data-uv-face={i} points={f.poly.map(([u, v]) => `${u * w},${v * h}`).join(" ")}
+                fill={on ? "rgba(120,190,255,.28)" : "rgba(0,0,0,0)"} stroke={on ? "#78beff" : "rgba(255,255,255,.75)"}
+                strokeWidth={on ? 2 : 1} vectorEffect="non-scaling-stroke" style={{ cursor: f.ref ? "move" : "default" }}
+                onPointerDown={e => f.ref ? faceDown.current(e, i) : undefined} />
+        );
+    }), [faces, chosen, w, h]);
 
     function downCorner(e: React.PointerEvent, corner: number) {
         if (e.button !== 0 || !one) return;
@@ -144,13 +175,13 @@ export function UvView({ ctx, geo, entry, slot, tex, selected, setSelected, hidd
         if (!d || !(e.buttons & 1)) return;
         const p = texel(e);
         if (d.kind === "move") {
-            const us = d.faces.flatMap(f => f.poly.map(q => q[0] * w)), vs = d.faces.flatMap(f => f.poly.map(q => q[1] * h));
-            const du = Math.max(-Math.min(...us), Math.min(w - Math.max(...us), Math.round(p[0] - d.start[0])));
-            const dv = Math.max(-Math.min(...vs), Math.min(h - Math.max(...vs), Math.round(p[1] - d.start[1])));
+            const [u0, v0, u1, v1] = d.range;
+            const du = Math.max(-u0, Math.min(w - u1, Math.round(p[0] - d.start[0])));
+            const dv = Math.max(-v0, Math.min(h - v1, Math.round(p[1] - d.start[1])));
             if (du === d.applied[0] && dv === d.applied[1]) return;
-            if (d.applied[0] === 0 && d.applied[1] === 0) rememberModel(ctx.project.id, { ...entry, source: d.source });
             d.applied = [du, dv];
-            setModelSource(ctx.setData, entry.id, editUv(entry.format, d.source, d.faces.map(face => ({ face, du: du / w, dv: dv / h }))));
+            shift(du, dv, d.indices);
+            preview?.(d.indices, du / w, dv / h);
             return;
         }
         const r = d.face.rect!.slice() as Rect;
@@ -164,8 +195,37 @@ export function UvView({ ctx, geo, entry, slot, tex, selected, setSelected, hidd
         setModelSource(ctx.setData, entry.id, editUv(entry.format, d.source, [{ face: d.face, rect: r }]));
     }
 
+    const moved = useRef<Element[]>([]);
+
+    function shift(du: number, dv: number, indices: number[] = []) {
+        if (!du && !dv) {
+            for (const el of moved.current) el.removeAttribute("transform");
+            moved.current = [];
+            return;
+        }
+        if (!moved.current.length && svg.current) {
+            const set = new Set(indices);
+            moved.current = [...svg.current.querySelectorAll("[data-uv-face]")].filter(el => set.has(Number((el as SVGElement).dataset.uvFace)));
+        }
+        for (const el of moved.current) el.setAttribute("transform", `translate(${du} ${dv})`);
+    }
+
+    useLayoutEffect(() => {
+        shift(0, 0);
+    }, [geo]);
+
     function up() {
+        const d = drag.current;
         drag.current = null;
+        if (d?.kind !== "move") return;
+        const [du, dv] = d.applied;
+        if (!du && !dv) {
+            shift(0, 0);
+            preview?.(null, 0, 0);
+            return;
+        }
+        rememberModel(ctx.project.id, { ...entry, source: d.source });
+        setModelSource(ctx.setData, entry.id, editUv(entry.format, d.source, d.faces.map(face => ({ face, du: du / w, dv: dv / h }))));
     }
 
     function rotate() {
@@ -207,10 +267,10 @@ export function UvView({ ctx, geo, entry, slot, tex, selected, setSelected, hidd
                 "uv.template": { run: template, enabled: () => !!tex }
             }} />
             <div style={{ display: "flex", alignItems: "center", borderBottom: "1px solid var(--subBorder)", flexShrink: 0 }}>
-                <IconButton name="redo" title="Rotate UV" disabled={!javaSel} data="uv-rotate" onClick={rotate} />
-                <IconButton name="flipH" title="Flip UV" disabled={!rectFaces.length} data="uv-flip" onClick={flip} />
-                <IconButton name="grid" title="UV Template Layer" disabled={!tex} data="uv-template" onClick={template} />
-                <IconButton name="home" title="Fit" disabled={!zoom} data="uv-fit" onClick={() => setZoom(null)} />
+                <IconButton name="redo" title={L("Rotate UV")} disabled={!javaSel} data="uv-rotate" onClick={rotate} />
+                <IconButton name="flipH" title={L("Flip UV")} disabled={!rectFaces.length} data="uv-flip" onClick={flip} />
+                <IconButton name="grid" title={L("UV Template Layer")} disabled={!tex} data="uv-template" onClick={template} />
+                <IconButton name="home" title={L("Fit")} disabled={!zoom} data="uv-fit" onClick={() => setZoom(null)} />
                 <span className="dim small" style={{ marginLeft: "auto", padding: "0 8px" }}>{w}×{h}</span>
             </div>
             <div ref={areaRef} data-uv-area data-zoom={scale} style={{ flex: 1, minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden", position: "relative", cursor: pan.current ? "grabbing" : undefined }}
@@ -235,16 +295,8 @@ export function UvView({ ctx, geo, entry, slot, tex, selected, setSelected, hidd
                     <canvas ref={canvas} width={w} height={h} style={{ position: "absolute", inset: 0, ...size, imageRendering: "pixelated" }} />
                     <svg ref={svg} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" data-uv-svg
                         style={{ position: "absolute", inset: 0, ...size, overflow: "visible" }}
-                        onPointerDown={down} onPointerMove={move} onPointerUp={up}>
-                        {faces.map(({ f, i }) => {
-                            const on = selected.includes(i);
-                            return (
-                                <polygon key={i} data-uv-face={i} points={f.poly.map(([u, v]) => `${u * w},${v * h}`).join(" ")}
-                                    fill={on ? "rgba(120,190,255,.28)" : "rgba(0,0,0,0)"} stroke={on ? "#78beff" : "rgba(255,255,255,.75)"}
-                                    strokeWidth={on ? 2 : 1} vectorEffect="non-scaling-stroke" style={{ cursor: f.ref ? "move" : "default" }}
-                                    onPointerDown={e => f.ref ? downFace(e, i) : undefined} />
-                            );
-                        })}
+                        onPointerDown={down} onPointerMove={move} onPointerUp={up} onLostPointerCapture={up}>
+                        {polygons}
                         {handles && [[handles[0], handles[1]], [handles[2], handles[1]], [handles[2], handles[3]], [handles[0], handles[3]]].map(([u, v], k) => (
                             <rect key={k} data-uv-corner={k} x={u * w - 5 / scale} y={v * h - 5 / scale} width={10 / scale} height={10 / scale}
                                 fill="#78beff" stroke="#000" strokeWidth={1} vectorEffect="non-scaling-stroke" style={{ cursor: "nwse-resize" }}

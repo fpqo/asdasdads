@@ -16,11 +16,11 @@ type Image = { w: number, h: number, px: number[] };
 const PATH = /^[a-z0-9_.-]+(\/[a-z0-9_.-]+)*$/;
 const CHARS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!#$%&*+-=?@^~<>/|:;()[]{}";
 
-function cleanPath(data: PackData, p: string) {
+export function cleanPath(data: PackData, p: string) {
     return String(p ?? "").trim().replace(/\\/g, "/").replace(new RegExp(`^assets/${data.namespace}/textures/`), "").replace(new RegExp(`^${data.namespace}:`), "").replace(/\.png$/i, "");
 }
 
-function textureOf(ctx: Ctx, path: string) {
+export function textureOf(ctx: Ctx, path: string) {
     const p = cleanPath(ctx.data, path);
     const raw = ctx.data.textures.find(t => t.path === p);
     if (!raw) throw new Error(`No texture ${p}. Use list_textures.`);

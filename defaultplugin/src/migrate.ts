@@ -5,6 +5,7 @@ import { JAVA_VERSIONS, packFormat, versionKey } from "./versions";
 import { zip } from "./zip";
 import { decodePng } from "./textureImport";
 import type { Texture } from "./layers";
+import { L } from "./i18n";
 
 type OutFile = { path: string, data: Uint8Array | string };
 export type MigrateTarget = { version: string, namespace: string, textures: Texture[] };
@@ -60,8 +61,8 @@ async function resolveJars(versions: string[]): Promise<MinecraftJar[] | null> {
     if (missing.length) {
         const near = versions.every(v => pickJar(jars, v, accepted(v), true));
         const ok = await askDialog({
-            text: `Download Minecraft ${missing.join(", ")} from Mojang? (~30 MB each)`,
-            buttons: [{ id: "download", label: "Download", primary: true }, ...(near ? [{ id: "near", label: "Use Installed" }] : [])]
+            text: L("Download Minecraft {versions} from Mojang? (~30 MB each)", { versions: missing.join(", ") }),
+            buttons: [{ id: "download", label: L("Download"), primary: true }, ...(near ? [{ id: "near", label: "Use Installed" }] : [])]
         });
         if (ok?.button === "near") loose = true;
         else if (ok?.button !== "download") return null;
@@ -136,7 +137,7 @@ export async function pickVersion(current: string, options: string[]) {
     const pick = await askDialog({
         text: `${current} →`,
         select: { options, value: current },
-        buttons: [{ id: "next", label: "Next", primary: true }]
+        buttons: [{ id: "next", label: L("Next"), primary: true }]
     });
     const to = pick?.value;
     return to && to !== current ? to : null;
@@ -151,10 +152,10 @@ export async function applyPlan(d: MigrateTarget, to: string, plan: MigratePlan,
     const count = d.textures.filter(t => !t.iconOnly).length;
     const share = count ? removed.length / count : 0;
     const confirm = await askDialog({
-        text: `${d.version} → ${to} · ${renames.size} renamed · ${removed.length} removed` + (share >= .3 ? ` ⚠ ${Math.round(share * 100)}%` : ""),
+        text: `${d.version} → ${to} · ` + L("{n} renamed", { n: renames.size }) + " · " + L("{n} removed", { n: removed.length }) + (share >= .3 ? ` ⚠ ${Math.round(share * 100)}%` : ""),
         list: lines,
         checks: removed.length ? [{ id: "backup", label: "Backup removed (A)", value: true }, { id: "delete", label: "Delete removed (B)", value: true }] : [],
-        buttons: [{ id: "apply", label: "Apply", primary: true }]
+        buttons: [{ id: "apply", label: L("Apply"), primary: true }]
     });
     if (!confirm) return null;
     const backup = removed.length > 0 && confirm.checks.backup;

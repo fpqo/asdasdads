@@ -16,7 +16,7 @@ const DEFAULT_PORT: u16 = 39350;
 const MAX_BODY: usize = 16 * 1024 * 1024;
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
-const INSTRUCTIONS: &str = "VMRM is a pixel-art editor for Minecraft textures. Call list_projects first. Project tools work on projects that are open in VMRM; use open_project to open one. Pixel grids use a palette of single characters, '.' is transparent. Use analyze_style on reference textures (project paths or Minecraft/mod jar textures) before drawing in an existing style, and compare_style to check your result.";
+const INSTRUCTIONS: &str = "VMRM is a pixel-art editor for Minecraft textures, models and particles. Call list_projects first. Project tools work on projects that are open in VMRM; use open_project to open one, or create_project. In a project, list_tree shows the explorer, open_doc opens a document, list_actions lists every operation (layers, frames, selection, brushes, palette, menus, panels) and run_action runs one, and view_window shows what the user sees. Pixel grids use a palette of single characters, '.' is transparent. Use analyze_style on reference textures (project paths or Minecraft/mod jar textures) before drawing in an existing style, and compare_style to check your result.";
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Config {
@@ -280,7 +280,80 @@ fn builtin_tools() -> Vec<Value> {
             "description": "Open a VMRM project window so its tools can be used.",
             "inputSchema": { "type": "object", "properties": { "project": { "type": "string", "description": "Project id or name." } }, "required": ["project"] }
         }),
+        json!({
+            "name": "list_project_types",
+            "description": "List the kinds of project VMRM can create, with their options.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "create_project",
+            "description": "Create a new VMRM project and open it. Get type and option ids from list_project_types.",
+            "inputSchema": { "type": "object", "properties": {
+                "type": { "type": "string", "description": "Project type id from list_project_types." },
+                "name": { "type": "string", "description": "Project name." },
+                "options": { "type": "object", "description": "Option values by option id. Missing options use their defaults." }
+            }, "required": ["type", "name"] }
+        }),
+        json!({
+            "name": "view_window",
+            "description": "Look at a VMRM window as a PNG screenshot, to check what the user sees. Without project it shows the only open project window, or the start window when none is open.",
+            "inputSchema": { "type": "object", "properties": { "project": { "type": "string", "description": "Project id or name, or start for the start window." } } }
+        }),
     ]
+}
+
+#[cfg(windows)]
+fn capture(win: &tauri::WebviewWindow) -> Result<String, String> {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    let (tx, rx) = mpsc::channel::<Result<String, String>>();
+    let sender = tx.clone();
+    win.with_webview(move |wv| {
+        let inner = sender.clone();
+        let r = unsafe {
+            wv.controller().CoreWebView2().and_then(|core| {
+                let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, json| {
+                    let _ = inner.send(hr.map(|_| json).map_err(|e| e.to_string()));
+                    Ok(())
+                }));
+                core.CallDevToolsProtocolMethod(windows::core::w!("Page.captureScreenshot"), windows::core::w!("{\"format\":\"png\"}"), &handler)
+            })
+        };
+        if let Err(e) = r {
+            let _ = sender.send(Err(e.to_string()));
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    drop(tx);
+    let json = rx.recv_timeout(Duration::from_secs(15)).map_err(|_| "The window did not answer in time.".to_string())??;
+    let v: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    v["data"].as_str().map(str::to_owned).ok_or_else(|| "The window returned no image.".to_string())
+}
+
+#[cfg(not(windows))]
+fn capture(_win: &tauri::WebviewWindow) -> Result<String, String> {
+    Err("Screenshots work on Windows only.".into())
+}
+
+fn view_window(app: &AppHandle, args: &Value) -> Value {
+    let wanted = args.get("project").and_then(|p| p.as_str()).map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    let label = if wanted.as_deref() == Some("start") {
+        "main".to_string()
+    } else {
+        let state = app.state::<Mcp>();
+        let windows = state.windows.lock().unwrap();
+        let matched: Vec<&String> = windows.iter().filter(|(_, r)| wanted.as_ref().map_or(true, |w| r.project.to_lowercase() == *w || r.name.to_lowercase() == *w)).map(|(l, _)| l).collect();
+        match (matched.len(), &wanted) {
+            (1, _) => matched[0].clone(),
+            (0, None) => "main".to_string(),
+            (0, Some(w)) => return text_result(&format!("Project {w} is not open."), true),
+            _ => return text_result(&format!("Several projects are open: {}. Pass project.", windows.values().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")), true),
+        }
+    };
+    let Some(win) = app.get_webview_window(&label) else { return text_result("That window is closed.", true) };
+    match capture(&win) {
+        Ok(data) => json!({ "content": [{ "type": "image", "data": data, "mimeType": "image/png" }] }),
+        Err(e) => text_result(&format!("The screenshot failed: {e}"), true),
+    }
 }
 
 fn tool_list(app: &AppHandle) -> Vec<Value> {
@@ -330,6 +403,15 @@ fn dispatch(app: &AppHandle, target: &str, name: &str, args: &Value) -> Value {
 fn call(app: &AppHandle, params: &Value) -> Value {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    if name == "view_window" {
+        return view_window(app, &args);
+    }
+    if name == "list_project_types" || name == "create_project" {
+        if app.get_webview_window("main").is_some() {
+            return dispatch(app, "main", name, &args);
+        }
+        return text_result("The VMRM start window is closed.", true);
+    }
     if name == "list_projects" || name == "open_project" {
         if app.get_webview_window("main").is_some() {
             return dispatch(app, "main", name, &args);

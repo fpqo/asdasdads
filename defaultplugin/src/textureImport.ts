@@ -1,6 +1,7 @@
 import { DEFAULT_ANIM, newLayer, uid, type Texture } from "./layers";
 import { animationFormat } from "./anim";
 import { api } from "./runtime";
+import { L } from "./i18n";
 
 export type Decoded = { w: number, h: number, px: number[] };
 
@@ -25,7 +26,7 @@ export function pixelsOf(source: CanvasImageSource, w: number, h: number): Decod
 
 export function decodeTga(b: Uint8Array, opaque = false): Decoded & { alpha: number[] } {
     const type = b[2], w = b[12] | (b[13] << 8), h = b[14] | (b[15] << 8), size = b[16] / 8, top = (b[17] & 0x20) !== 0;
-    if (b[1] !== 0 || ![2, 3, 10, 11].includes(type) || ![1, 3, 4].includes(size) || !w || !h || w * h > 4096 * 4096) throw new Error("unsupported tga");
+    if (b[1] !== 0 || ![2, 3, 10, 11].includes(type) || ![1, 3, 4].includes(size) || !w || !h || w * h > 4096 * 4096) throw new Error(L("unsupported tga"));
     const raw = new Uint8Array(w * h * size);
     let p = 18 + b[0];
     if (type < 9) raw.set(b.subarray(p, p + raw.length));
@@ -114,6 +115,14 @@ async function walk(folder: string, dir: string): Promise<string[]> {
         else if (e.name.endsWith(".png")) out.push(p);
     }
     return out;
+}
+
+export async function readTextureFile(folder: string, base: string, version: string, path: string) {
+    const file = `${base}/${path}.png`;
+    const bytes = await api().files.readBytes(folder, file).catch(() => null);
+    if (!bytes) return null;
+    const meta = parseMeta(await api().files.readText(folder, file + ".mcmeta").catch(() => null));
+    return buildTexture(version, path, await decodePng(bytes), meta);
 }
 
 export async function readFolderTextures(folder: string, base: string, version: string, skip: (path: string) => boolean) {

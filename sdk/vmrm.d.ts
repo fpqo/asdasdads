@@ -1,5 +1,5 @@
 /// <reference path="./assets.d.ts" />
-import type { ComponentType } from "react";
+import type { ComponentType, CSSProperties, ReactNode } from "react";
 import type { Events } from "./events";
 
 export const SDK_VERSION: 1;
@@ -17,7 +17,9 @@ export type Permission =
     | "registerNewItems"
     | "registerAiTools"
     | "customizeUi"
-    | "registerAssets";
+    | "registerAssets"
+    | "runGradle"
+    | "buildVmrm";
 
 export type Manifest = {
     id: string,
@@ -34,6 +36,7 @@ export type Manifest = {
     issues?: string,
     license?: string,
     page?: string,
+    locales?: Record<string, string>,
     permissions: Permission[]
 }
 
@@ -53,11 +56,55 @@ export type ThemeKey =
     | "stressText"
     | "windowButtonIcon";
 
+export type ThemePaintKey = "paint-window" | "paint-side" | "paint-frame" | "paint-tabs" | "paint-panels" | "ui-font" | "glass";
+
 export type Theme = {
     id: string,
     name: string,
-    properties: Partial<Record<ThemeKey, string>> & Record<string, string>
+    properties: Partial<Record<ThemeKey | ThemePaintKey, string>> & Record<string, string>
 }
+
+export type PanelEffect = {
+    id: string,
+    name: string,
+    title?: string,
+    backdrop?: string,
+    round?: string,
+    shine?: string,
+    mount?: (layer: HTMLElement, info: PanelEffectInfo) => void | (() => void)
+};
+
+export type PanelEffectInfo = {
+    round: boolean,
+    motion: boolean,
+    float: boolean,
+    glass: HTMLElement,
+    surface: HTMLElement
+};
+
+export type LookSurface = {
+    id: string,
+    title: string,
+    icon?: string,
+    shape?: "strip" | "round",
+    float?: boolean
+};
+
+export type SurfaceLookOptions = {
+    round?: boolean,
+    fill?: string,
+    float?: boolean
+};
+
+export type SurfaceLook = {
+    className: string,
+    style: CSSProperties,
+    layers: ReactNode
+};
+
+export type PluginTheme = {
+    useLook(id: string, options?: SurfaceLookOptions): SurfaceLook | null
+};
 
 export type ProjectInfo = {
     id: string,
@@ -110,8 +157,10 @@ export type Shared = {
 
 export type ProjectServices = {
     namespace?: string,
+    modFolder?: string,
     textures?: () => string[],
-    createTextures?: (list: NewTextureSpec[]) => string[]
+    createTextures?: (list: NewTextureSpec[]) => string[],
+    createModel?: (spec: NewModelSpec) => string | null
 }
 
 export type WorkspaceContext<D> = {
@@ -119,6 +168,7 @@ export type WorkspaceContext<D> = {
     data: D,
     setData: (next: D | ((prev: D) => D)) => void,
     open: (docId: string) => void,
+    openBeside?: (docId: string, dir?: "row" | "column") => void,
     close: (docId: string) => void,
     activeDoc: string | null,
     shared: Shared,
@@ -127,7 +177,10 @@ export type WorkspaceContext<D> = {
 }
 
 export type DocumentProps<D> = WorkspaceContext<D> & {
-    docId: string
+    docId: string,
+    memory: Shared,
+    focused?: boolean,
+    barSlot?: HTMLElement | null
 }
 
 export type Dock = "left" | "right" | "bottom";
@@ -144,7 +197,16 @@ export type Panel<D> = {
     dock: Dock,
     popOut?: boolean | { width: number, height: number },
     when?: (data: D, activeDoc: string | null) => boolean,
-    Component: ComponentType<PanelProps<D>>
+    Component: ComponentType<PanelProps<D>>,
+    Settings?: ComponentType<PanelProps<D> & { close: () => void }>
+}
+
+export type SidePane<D> = {
+    id: string,
+    title: string,
+    icon: string,
+    when?: (data: D) => boolean,
+    Component: ComponentType<WorkspaceContext<D> & { close: () => void }>
 }
 
 export type Command<D> = {
@@ -156,6 +218,9 @@ export type Command<D> = {
     context?: string,
     enabled?: (context: WorkspaceContext<D>) => boolean,
     checked?: (context: WorkspaceContext<D>) => boolean,
+    label?: string,
+    place?: "status",
+    attention?: (context: WorkspaceContext<D>) => boolean,
     run: (context: WorkspaceContext<D>) => void | Promise<void>
 }
 
@@ -193,11 +258,17 @@ export type BrushFile = {
     pattern?: BrushMask,
     script?: string,
     lang?: "molang" | "js" | "ts",
+    template?: { id: string, params: Record<string, number> },
     group?: string,
     size?: number,
     opacity?: number,
     spacing?: number,
-    overlap?: boolean
+    overlap?: boolean,
+    angle?: number,
+    angleJitter?: number,
+    angleStep?: number,
+    sizeJitter?: number,
+    scatter?: number
 }
 
 export type BrushBundle = {
@@ -224,6 +295,12 @@ export type BrushDef = {
     opacity?: number,
     spacing?: number,
     overlap?: boolean,
+    angle?: number,
+    angleJitter?: number,
+    angleStep?: number,
+    sizeJitter?: number,
+    scatter?: number,
+    group?: string,
     stamp?: (input: BrushStampInput) => [number, number, number][]
 }
 
@@ -243,7 +320,7 @@ export type PluginAiTool = AiTool<unknown> & { projectTypes?: string[] };
 
 export type TreeMenuItem =
     | { separator: true }
-    | { separator?: false, label: string, disabled?: boolean, key?: TreeKey, run: () => void };
+    | { separator?: false, label: string, disabled?: boolean, checked?: boolean, key?: TreeKey, run: () => void };
 
 export type TreeKey = "open" | "new" | "newFolder" | "rename" | "duplicate" | "delete" | "import" | "reveal";
 
@@ -259,15 +336,19 @@ export type ProjectType<D = any> = {
     group?: string,
     description?: string,
     icon?: string,
+    iconName?: string,
     options?: ProjectOption[],
     single?: boolean,
     noExplorer?: boolean,
     create: (options: Record<string, OptionValue>) => D | Promise<D>,
     explorer: (data: D) => TreeNode[],
+    watchExplorer?: (data: () => D, refresh: () => void) => (() => void) | void,
     describe: (data: D, docId: string) => DocumentInfo | null,
     Document: ComponentType<DocumentProps<D>>,
     commands?: Command<D>[],
     panels?: Panel<D>[],
+    surfaces?: LookSurface[],
+    panes?: SidePane<D>[],
     settings?: SettingsSection<D>[],
     initialDocs?: (data: D) => string[],
     thumbnail?: (data: D) => string | undefined,
@@ -283,17 +364,34 @@ export type NewTextureSpec = {
     path: string,
     w: number,
     h: number,
-    px?: number[]
+    px?: number[],
+    group?: string
+}
+
+export type NewModelSpec = {
+    name: string,
+    format: "java" | "obj",
+    source: string,
+    bind: Record<string, string>,
+    slot?: string,
+    tree?: string,
+    blend?: string[],
+    group?: string,
+    ext?: Record<string, unknown>
 }
 
 export type NewItemProps = {
     project: ProjectInfo,
     namespace: string,
+    modFolder?: string,
+    folder?: string,
     textures: string[],
     createTextures: (list: NewTextureSpec[]) => string[],
+    createModel?: (spec: NewModelSpec) => string | null,
     open: (docId: string) => void,
     done: () => void,
-    shared: Shared
+    shared: Shared,
+    memory?: Shared
 }
 
 export type NewItem = {
@@ -314,6 +412,7 @@ export type AssetItem = {
     name: string,
     preview?: string,
     info?: string,
+    group?: string,
     view?: () => AssetView | Promise<AssetView>
 }
 
@@ -323,7 +422,9 @@ export type AssetSource = {
     icon?: string,
     list: () => AssetItem[] | Promise<AssetItem[]>,
     remove?: (itemId: string) => void | Promise<void>,
-    import?: () => number | void | Promise<number | void>
+    import?: () => number | void | Promise<number | void>,
+    exportFormats?: { id: string, name: string }[],
+    export?: (itemId: string, format?: string) => void | Promise<void>
 }
 
 export type RegisterContext<T> = {
@@ -337,6 +438,12 @@ export type EventBus = {
 export type PluginStorage = {
     get<T>(key: string, fallback?: T): Promise<T | undefined>,
     set(key: string, value: unknown): Promise<void>
+}
+
+export type FileDropDetail = {
+    paths: string[],
+    x: number,
+    y: number
 }
 
 export type FileFilter = {
@@ -365,7 +472,11 @@ export type PluginFiles = {
     remember(folder: string): Promise<void>,
     openText(options?: { filters?: FileFilter[] }): Promise<{ name: string, text: string } | null>,
     pickFile(options?: { filters?: FileFilter[] }): Promise<string | null>,
-    readPicked(path: string): Promise<Uint8Array | null>
+    readPicked(path: string): Promise<Uint8Array | null>,
+    writePicked(path: string, data: Uint8Array, options?: { backup?: boolean }): Promise<{ backup: string | null }>,
+    rememberPicked(path: string): Promise<void>,
+    clipboardFiles(extensions: string[]): Promise<string[]>,
+    pickedExists(paths: string[]): Promise<boolean[]>
 }
 
 export type MinecraftJar = {
@@ -403,11 +514,13 @@ export type PluginMinecraft = {
     pickJar(): Promise<MinecraftJar | null>,
     textures(jar: string): Promise<{ textures: string[], animated: string[] }>,
     read(jar: string, path: string): Promise<Uint8Array>,
+    model(jar: string, id: string): Promise<string | null>,
     packIcon(jar: string): Promise<Uint8Array | null>,
     download(version: string): Promise<MinecraftJar>,
     bedrockSamples(path: string): Promise<string>,
     bedrockFile(tag: string, path: string): Promise<Uint8Array>,
     bedrockDevPack(name: string, reset?: boolean): Promise<string>,
+    javaDevPack(name: string, reset?: boolean, root?: string): Promise<string>,
     particles(jar: string): Promise<Record<string, string[]>>,
     meta(jar: string): Promise<{ version: string | null, atlases: Record<string, string> }>
 }
@@ -420,6 +533,7 @@ export type PluginIcons = {
     subscribe(listener: () => void): () => void,
     list(): { name: string, svg: string, owner: string, overridden: boolean }[],
     read(name: string): Promise<Uint8Array | null>,
+    layers(name: string): Promise<{ name: string, png: Uint8Array }[] | null>,
     write(name: string, png: Uint8Array): Promise<void>,
     remove(name: string): Promise<void>
 }
@@ -452,8 +566,40 @@ export type PluginExports = {
     get<T = unknown>(plugin: string, name: string): T | undefined
 }
 
+export type GradleEvent = { kind: "line", text: string, err: boolean } | { kind: "exit", code: number | null };
+
+export type JavaHome = { path: string, version: number, name: string };
+
+export type GradleRun = {
+    id: number,
+    root: string,
+    args: string[],
+    java: string | null,
+    stop(): Promise<boolean>,
+    done: Promise<number | null>
+};
+
+export type PluginGradle = {
+    run(folder: string, tasks: string[], onEvent: (e: GradleEvent) => void, options?: { java?: string | null }): Promise<GradleRun>,
+    javas(): Promise<JavaHome[]>
+};
+
+export type PluginBuild = {
+    installer(folder: string): Promise<string>
+};
+
+export type TranslateVars = Record<string, string | number>;
+
+export type PluginI18n = {
+    lang: () => string,
+    t: (text: string, vars?: TranslateVars) => string,
+    useT: () => (text: string, vars?: TranslateVars) => string,
+    subscribe: (listener: () => void) => () => void
+}
+
 export type PluginApi = {
     manifest: Manifest,
+    i18n: PluginI18n,
     storage: PluginStorage,
     icons: PluginIcons,
     keys: PluginKeys,
@@ -461,6 +607,9 @@ export type PluginApi = {
     files: PluginFiles,
     minecraft: PluginMinecraft,
     modrinth: PluginModrinth,
+    gradle: PluginGradle,
+    build: PluginBuild,
+    theme: PluginTheme,
     pixelTools: () => (PixelTool & { key: string, plugin: string })[],
     brushes: () => (BrushDef & { key: string, plugin: string })[],
     newItems: () => (NewItem & { key: string, plugin: string })[],

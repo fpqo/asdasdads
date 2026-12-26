@@ -24,14 +24,14 @@
     font-family: Consolas, monospace;
     font-size: 12px;
     padding: 0 4px;
-    background-color: var(--subSubBackground);
+    background-color: var(--glass-subsub);
     border: 1px solid var(--subBorder);
 }
 .markdown pre {
     margin: 8px 0;
     padding: 8px 10px;
     overflow-x: auto;
-    background-color: var(--subSubBackground);
+    background-color: var(--glass-subsub);
     border: 1px solid var(--subBorder);
 }
 .markdown pre code { padding: 0; border: none; background: none; }
@@ -44,7 +44,7 @@
 .markdown hr { border: none; border-top: 1px solid var(--subBorder); margin: 12px 0; }
 .markdown table { border-collapse: collapse; margin: 8px 0; }
 .markdown th, .markdown td { border: 1px solid var(--subBorder); padding: 3px 10px; }
-.markdown th { font-weight: 400; color: var(--stressText); background-color: var(--subSubBackground); }
+.markdown th { font-weight: 400; color: var(--stressText); background-color: var(--glass-subsub); }
 .markdown .mdLink { color: var(--accent); cursor: pointer; }
 .markdown .mdLink:hover { text-decoration: underline; }
 .markdown .mdImage { color: var(--darkText); font-style: italic; }

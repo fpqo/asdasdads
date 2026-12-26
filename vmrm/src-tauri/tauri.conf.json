@@ -12,11 +12,15 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "VMRM",
         "minWidth": 800,
         "minHeight": 600,
+        "center": true,
         "decorations": false,
-        "resizable": true
+        "resizable": true,
+        "visible": false,
+        "backgroundColor": "#263238"
       }
     ],
     "security": {
@@ -43,7 +47,7 @@
     "resources": [
       "THIRD_PARTY_NOTICES.txt"
     ],
-    "publisher": "hina",
-    "copyright": "Copyright © 2026 hina"
+    "publisher": "VMRM",
+    "copyright": "Copyright © 2026 VMRM"
   }
 }

@@ -1,9 +1,9 @@
 import type { KeyAction, KeyMode } from "vmrm-sdk";
 import { createStore } from "./store";
-import { settings, updateSettings } from "./settings";
+import { legacyKeyModes, settings, updateSettings } from "./settings";
 import { projectTypes } from "./plugin/loader";
 
-export type KeyEntry = KeyAction & { id: string, plugin: string, keys: string[], mouse: boolean };
+export type KeyEntry = KeyAction & { id: string, plugin: string, owner?: string, keys: string[], mouse: boolean };
 
 export const MODS = ["Ctrl", "Shift", "Alt"] as const;
 export const MOUSE = ["Left", "Middle", "Right", "Wheel"];
@@ -131,6 +131,12 @@ export const HOST_ACTIONS: { id: string, title: string, section: string, keys?: 
     { id: "vmrm.tab.closeOthers", title: "Close Other Tabs", section: "Tabs" },
     { id: "vmrm.tab.closeRight", title: "Close Tabs To The Right", section: "Tabs" },
     { id: "vmrm.tab.closeAll", title: "Close All Tabs", section: "Tabs" },
+    { id: "vmrm.tab.list", title: "Tab List", section: "Tabs" },
+    { id: "vmrm.tab.splitRight", title: "Split Right", section: "Tabs" },
+    { id: "vmrm.tab.splitDown", title: "Split Down", section: "Tabs" },
+    { id: "vmrm.tab.moveOther", title: "Move To Other Side", section: "Tabs" },
+    { id: "vmrm.tab.unsplit", title: "Unsplit", section: "Tabs" },
+    { id: "vmrm.tab.focusOther", title: "Focus Other Side", section: "Tabs" },
     { id: "vmrm.tree.open", title: "Open", section: "Explorer" },
     { id: "vmrm.tree.new", title: "New", section: "Explorer" },
     { id: "vmrm.tree.newFolder", title: "New Folder", section: "Explorer" },
@@ -149,6 +155,10 @@ export function panelKeyId(plugin: string, id: string) {
     return "vmrm.panel." + plugin + "." + id;
 }
 
+export function paneKeyId(plugin: string, id: string) {
+    return "vmrm.pane." + plugin + "." + id;
+}
+
 function hostEntries(): KeyEntry[] {
     const out: KeyEntry[] = HOST_ACTIONS.map(a => ({ ...a, plugin: "vmrm", context: "Project", keys: a.keys ?? [], mouse: false }));
     const seen = new Set<string>();
@@ -156,7 +166,13 @@ function hostEntries(): KeyEntry[] {
         const id = panelKeyId(t.plugin, p.id);
         if (seen.has(id)) continue;
         seen.add(id);
-        out.push({ id, plugin: "vmrm", title: p.title, section: "Panels", context: "Project", keys: [], mouse: false, modes: true });
+        out.push({ id, plugin: "vmrm", owner: t.plugin, title: p.title, section: "Panels", context: "Project", keys: [], mouse: false, modes: true });
+    }
+    for (const t of projectTypes.get()) for (const p of t.panes ?? []) {
+        const id = paneKeyId(t.plugin, p.id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        out.push({ id, plugin: "vmrm", owner: t.plugin, title: p.title, section: "Panels", context: "Project", keys: [], mouse: false });
     }
     return out;
 }
@@ -172,6 +188,18 @@ export function handleKey(id: string, run: () => void, enabled?: () => boolean) 
     const h: Handler = { id, run, enabled };
     handlers = [...handlers, h];
     return () => { handlers = handlers.filter(x => x !== h); };
+}
+
+export function handlerOf(id: string): { ready: boolean, run: () => void } | null {
+    let found = false;
+    for (let i = handlers.length - 1; i >= 0; i--) {
+        const h = handlers[i];
+        if (h.id !== id) continue;
+        found = true;
+        if (h.enabled && !h.enabled()) continue;
+        return { ready: true, run: h.run };
+    }
+    return found ? { ready: false, run: () => { } } : null;
 }
 
 export function matchesBinding(list: string[], binding: string) {
@@ -230,14 +258,28 @@ export function typing(e: KeyboardEvent) {
     return t.tagName === "SELECT" && e.key.length === 1;
 }
 
-export function bindingsOf(id: string, defaults: string[]) {
+type Entry = { binding: string, mode?: KeyMode };
+
+const MODE_MARK = /^(.*?)\s*\((hold|toggle)\)\s*$/i;
+
+export function parseEntry(entry: string): Entry {
+    const m = MODE_MARK.exec(entry);
+    return m ? { binding: normalize(m[1]), mode: m[2].toLowerCase() as KeyMode } : { binding: normalize(entry) };
+}
+
+function entries(id: string): Entry[] | null {
     const o = settings.get().keys[id];
-    return o ? o : defaults;
+    return o ? o.map(parseEntry).filter(e => e.binding) : null;
+}
+
+export function bindingsOf(id: string, defaults: string[]) {
+    const o = entries(id);
+    return o ? o.map(e => e.binding) : defaults;
 }
 
 export function actionKeys(id: string) {
     const a = allKeyActions().find(x => x.id === id);
-    return a ? bindingsOf(id, a.keys) : (settings.get().keys[id] ?? []);
+    return bindingsOf(id, a ? a.keys : []);
 }
 
 export function commandKeys(plugin: string, id: string, shortcut?: string) {
@@ -248,27 +290,65 @@ export function matches(list: string[], e: KeyboardEvent) {
     return matchesBinding(list, eventBinding(e));
 }
 
-export async function setBindings(id: string, keys: string[] | null) {
-    const next = { ...settings.get().keys };
-    if (keys) next[id] = [...new Set(keys.map(normalize))];
-    else delete next[id];
-    const modes = { ...settings.get().keyModes };
-    if (!keys) delete modes[id];
-    await updateSettings({ keys: next, keyModes: modes });
-}
-
-export function keyMode(id: string, binding: string): KeyMode {
+function defaultMode(id: string, binding: string): KeyMode {
     const b = normalize(binding).toLowerCase();
-    const set = settings.get().keyModes[id]?.[b];
-    if (set) return set;
     const a = allKeyActions().find(x => x.id === id);
     return a?.hold?.some(h => normalize(h).toLowerCase() === b) ? "hold" : "toggle";
 }
 
+function current(id: string): Entry[] {
+    return entries(id) ?? (allKeyActions().find(x => x.id === id)?.keys ?? []).map(binding => ({ binding }));
+}
+
+function written(id: string, list: Entry[]) {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const e of list) {
+        const b = normalize(e.binding);
+        if (!b || seen.has(b.toLowerCase())) continue;
+        seen.add(b.toLowerCase());
+        out.push(e.mode && e.mode !== defaultMode(id, b) ? `${b} (${e.mode})` : b);
+    }
+    const a = allKeyActions().find(x => x.id === id);
+    return a && out.length === a.keys.length && out.every((x, i) => x === a.keys[i]) ? null : out;
+}
+
+async function writeKeys(id: string, list: Entry[] | null) {
+    const next = { ...settings.get().keys };
+    const out = list && written(id, list);
+    if (out) next[id] = out;
+    else delete next[id];
+    await updateSettings({ keys: next });
+}
+
+export async function setBindings(id: string, keys: string[] | null) {
+    if (!keys) return writeKeys(id, null);
+    const old = current(id);
+    await writeKeys(id, keys.map(normalize).map(binding => ({ binding, mode: old.find(e => e.binding.toLowerCase() === binding.toLowerCase())?.mode })));
+}
+
+export function keyMode(id: string, binding: string): KeyMode {
+    const b = normalize(binding).toLowerCase();
+    return entries(id)?.find(e => e.binding.toLowerCase() === b)?.mode ?? defaultMode(id, b);
+}
+
 export async function setKeyMode(id: string, binding: string, mode: KeyMode) {
-    const all = { ...settings.get().keyModes };
-    all[id] = { ...(all[id] ?? {}), [normalize(binding).toLowerCase()]: mode };
-    await updateSettings({ keyModes: all });
+    const b = normalize(binding).toLowerCase();
+    await writeKeys(id, current(id).map(e => e.binding.toLowerCase() === b ? { ...e, mode } : e));
+}
+
+export async function foldLegacyModes() {
+    const legacy = legacyKeyModes();
+    if (!legacy) return;
+    const next = { ...settings.get().keys };
+    for (const [id, modes] of Object.entries(legacy)) {
+        const list = current(id);
+        if (!list.length) continue;
+        const out = written(id, list.map(e => ({ ...e, mode: modes[e.binding.toLowerCase()] ?? e.mode })));
+        if (out) next[id] = out;
+        else delete next[id];
+    }
+    await updateSettings({ keys: next });
 }
 
 export function eventMode(id: string, e: KeyboardEvent): KeyMode | null {

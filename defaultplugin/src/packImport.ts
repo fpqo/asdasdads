@@ -4,6 +4,7 @@ import { buildTexture, decodePng, decodeTga, parseMeta, TEXTURE_PATH } from "./t
 import { bedrockTag, bedrockTextures, TINT_MASKED } from "./bedrock";
 import { JAVA_VERSIONS, packFormat } from "./versions";
 import type { Texture } from "./layers";
+import { L } from "./i18n";
 
 type Source = { files: string[], read: (path: string) => Promise<Uint8Array | null> };
 
@@ -20,7 +21,7 @@ function zipEntries(buf: Uint8Array) {
     for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
         if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
     }
-    if (end < 0) throw new Error("This file is not a zip.");
+    if (end < 0) throw new Error(L("This file is not a zip."));
     const count = view.getUint16(end + 10, true);
     let p = view.getUint32(end + 16, true);
     const dec = new TextDecoder();
@@ -40,7 +41,7 @@ function zipEntries(buf: Uint8Array) {
 
 async function zipSource(path: string): Promise<Source> {
     const buf = await api().files.readPicked(path);
-    if (!buf) throw new Error("The zip could not be read.");
+    if (!buf) throw new Error(L("The zip could not be read."));
     const entries = zipEntries(buf);
     const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
     return {
@@ -65,7 +66,7 @@ async function folderSource(folder: string): Promise<Source> {
         if (root !== null) break;
         if (e.dir && has(await api().files.list(folder, e.name).catch(() => null), "pack.mcmeta")) root = e.name + "/";
     }
-    if (root === null) throw new Error("pack.mcmeta was not found.");
+    if (root === null) throw new Error(L("pack.mcmeta was not found."));
     const files = ["pack.mcmeta"];
     if (has(await api().files.list(folder, root.slice(0, -1)).catch(() => null), "pack.png")) files.push("pack.png");
     const walk = async (dir: string, depth: number) => {
@@ -83,7 +84,7 @@ async function folderSource(folder: string): Promise<Source> {
 
 function rooted(src: Source, marker = "pack.mcmeta"): Source {
     const metas = src.files.filter(f => f === marker || f.endsWith("/" + marker)).sort((a, b) => a.split("/").length - b.split("/").length);
-    if (!metas.length) throw new Error(marker + " was not found.");
+    if (!metas.length) throw new Error(L("{name} was not found.", { name: marker }));
     const prefix = metas[0].slice(0, -marker.length);
     return { files: src.files.filter(f => f.startsWith(prefix)).map(f => f.slice(prefix.length)), read: p => src.read(prefix + p) };
 }
@@ -241,7 +242,7 @@ export async function packTextures(kind: "folder" | "zip", path: string, namespa
 export async function vanillaTextures(version: string, folders: string[]) {
     const jars = (await api().minecraft.jars().catch(() => [])).filter(j => !j.mod);
     const jar = jars.find(j => j.version === version) ?? jars.find(j => packFormat(j.version) === packFormat(version));
-    if (!jar) throw new Error(`Minecraft ${version} is not installed.`);
+    if (!jar) throw new Error(L("Minecraft {version} is not installed.", { version }));
     const list = (await api().minecraft.textures(jar.path)).textures
         .filter(p => !p.includes(":") && TEXTURE_PATH.test(p) && (!folders.length || folders.some(f => p.startsWith(f + "/"))));
     const out: Texture[] = [];

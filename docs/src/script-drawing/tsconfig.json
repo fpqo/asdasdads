@@ -1,0 +1,19 @@
+{
+    "compilerOptions": {
+        "target": "ES2022",
+        "module": "ESNext",
+        "moduleResolution": "bundler",
+        "jsx": "react-jsx",
+        "strict": true,
+        "noEmit": true,
+        "skipLibCheck": true,
+        "baseUrl": ".",
+        "typeRoots": ["../../../defaultplugin/node_modules/@types"],
+        "paths": {
+            "vmrm-sdk": ["../../../sdk/vmrm.d.ts"],
+            "react": ["../../../defaultplugin/node_modules/@types/react"],
+            "react/jsx-runtime": ["../../../defaultplugin/node_modules/@types/react/jsx-runtime"]
+        }
+    },
+    "files": ["plugin-example.ts", "plugin-api-example.tsx"]
+}

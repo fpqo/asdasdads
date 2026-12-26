@@ -87,6 +87,36 @@ export function polygonMask(w: number, h: number, pts: [number, number][]) {
     return m;
 }
 
+export function polyCells(w: number, h: number, pts: [number, number][], out: number[]) {
+    if (pts.length < 3) {
+        for (const [x, y] of pts) {
+            const ix = Math.floor(x), iy = Math.floor(y);
+            if (ix >= 0 && iy >= 0 && ix < w && iy < h) out.push(iy * w + ix);
+        }
+        return;
+    }
+    let y0 = Infinity, y1 = -Infinity;
+    for (const [, y] of pts) {
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+    }
+    const from = Math.max(0, Math.floor(y0 - 1)), to = Math.min(h - 1, Math.ceil(y1));
+    const xs: number[] = [];
+    for (let y = from; y <= to; y++) {
+        const py = y + .5;
+        xs.length = 0;
+        for (let i = 0; i < pts.length; i++) {
+            const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % pts.length];
+            if ((ay <= py) !== (by <= py)) xs.push(ax + (py - ay) / (by - ay) * (bx - ax));
+        }
+        xs.sort((p, q) => p - q);
+        for (let k = 0; k + 1 < xs.length; k += 2) {
+            const a = Math.max(0, Math.ceil(xs[k] - .5)), b = Math.min(w - 1, Math.floor(xs[k + 1] - .5));
+            for (let x = a; x <= b; x++) out.push(y * w + x);
+        }
+    }
+}
+
 export function wandMask(px: number[], w: number, h: number, x: number, y: number) {
     const m = new Uint8Array(w * h);
     const target = px[y * w + x];

@@ -6,6 +6,7 @@ import { decodePng, buildTexture } from "./textureImport";
 import { openNewTexture, textureProject, type PackData } from "./pack";
 import { svgs } from "./icons";
 import { api } from "./runtime";
+import { L } from "./i18n";
 
 const themed = (svg: string) => svg.replace(/fill="currentColor"/g, `style="fill: var(--stressText)"`);
 const SIZE = "1024|[1-9][0-9]{0,2}";
@@ -26,7 +27,7 @@ function fileBase(path: string) {
 
 async function readPng(path: string, name: string) {
     const bytes = await api().files.readPicked(path);
-    if (!bytes) throw new Error("The PNG could not be read.");
+    if (!bytes) throw new Error(L("The PNG could not be read."));
     return buildTexture("1.20.1", name, await decodePng(bytes), null);
 }
 

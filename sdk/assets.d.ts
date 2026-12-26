@@ -8,7 +8,17 @@ declare module "*.vmbrush" {
     export default brush;
 }
 
+declare module "*.vmbrushpack" {
+    const bundle: import("./vmrm").BrushBundle;
+    export default bundle;
+}
+
 declare module "*.png" {
     const dataUrl: string;
     export default dataUrl;
+}
+
+declare module "*.java" {
+    const source: string;
+    export default source;
 }

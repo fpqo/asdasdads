@@ -1,13 +1,14 @@
 {
   "id": "ruinblocks",
   "name": "Ruin Blocks",
-  "version": "0.2.0",
+  "version": "0.8.0",
   "sdk": 1,
   "main": "main.js",
-  "description": "New items for Ruin Blocks API blocks: textures at the right paths and sizes, plus the builder code.",
+  "description": "Ruin Blocks API blocks: textures at the right paths and sizes, a paintable 3D preview, and the builder code, written into the mod between marker lines.",
   "page": "README.md",
   "permissions": [
     "registerNewItems",
-    "registerAiTools"
+    "registerAiTools",
+    "exportFiles"
   ]
 }

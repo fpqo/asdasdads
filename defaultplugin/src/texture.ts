@@ -20,10 +20,23 @@ export const K = {
     onion: "img.onion",
     play: "img.play",
     uvView: "img.uvView",
+    shiftMode: "img.shiftMode",
     modelShader: "img.modelShader",
     modelNight: "img.modelNight",
+    modelBg: "img.modelBg",
+    modelBgColor: "img.modelBgColor",
+    modelGrid: "img.modelGrid",
+    modelSeams: "img.modelSeams",
+    modelPivot: "img.modelPivot",
     perfect: "img.perfect",
-    shapeFill: "img.shapeFill"
+    shapeFill: "img.shapeFill",
+    shapes: "img.shapes",
+    shapeId: "img.shapeId",
+    paletteHidden: "img.paletteHidden",
+    gradient: "img.gradient",
+    gradientRange: "img.gradientRange",
+    toolbar: "img.toolbar",
+    toolbarEdge: "img.toolbarEdge"
 };
 
 export const DEFAULT_COLOR = "#5d9c3aff";

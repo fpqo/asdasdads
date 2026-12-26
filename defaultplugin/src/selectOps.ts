@@ -1,5 +1,5 @@
 import type { WorkspaceContext } from "vmrm-sdk";
-import { newLayer, valueToMask, type Layer, type Texture } from "./layers";
+import { newLayer, uid, valueToMask, type Layer, type Texture } from "./layers";
 import { remember, updateTexture } from "./texture";
 import { selectionStore } from "./selection";
 import { commitPixels, layerTarget } from "./paint";
@@ -96,6 +96,7 @@ export function selToLayer(t: SelTarget) {
     if (!px) return;
     const layer = newLayer(t.tex.w, t.tex.h, t.layer.name + " Copy");
     layer.px = px.map((v, i) => t.sel[i] ? v : 0);
+    layer.filters = t.layer.filters.map(f => ({ ...f, params: { ...f.params }, id: uid() }));
     remember(t.projectId, t.tex);
     updateTexture(t.setData, t.tex.id, tx => {
         const index = tx.layers.findIndex(l => l.id === tx.active);

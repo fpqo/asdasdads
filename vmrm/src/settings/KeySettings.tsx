@@ -5,6 +5,7 @@ import { settings, updateSettings } from "../system/settings";
 import { useStore } from "../system/store";
 import { Icons } from "../ui/icons";
 import { BarButton } from "../ui/common";
+import { useTr } from "../system/i18n";
 
 type Cap = { k?: string, label?: string, w: number, h?: number, off?: boolean };
 
@@ -63,8 +64,19 @@ export function KeySettings() {
     useStore(projectTypes);
     useStore(detectedLayout);
     const layout = keyLayout();
-    const actions = allKeyActions();
+    const tr = useTr();
+    const actions = allKeyActions().map(a => {
+        const who = a.owner ?? a.plugin;
+        return { ...a, title: tr(who, a.title), section: a.section && tr(a.plugin, a.section) };
+    });
     const contexts = [...new Set(actions.map(a => a.context!))];
+    const ctxNames = new Map<string, string>();
+    for (const a of allKeyActions()) {
+        if (!a.context) continue;
+        const t = tr(a.plugin, a.context);
+        if (!ctxNames.has(a.context) || t !== a.context) ctxNames.set(a.context, t);
+    }
+    const ctxName = (c?: string) => (c && ctxNames.get(c)) ?? c ?? "";
     const [held, setHeld] = useState<string[]>([]);
     const [sel, setSel] = useState<string | null>(null);
     const [scope, setScope] = useState<string | null>(null);
@@ -137,12 +149,12 @@ export function KeySettings() {
         return (
             <div key={i} style={{ gridColumn: `span ${span}`, gridRow: c.h ? `span ${c.h}` : undefined, padding: 1.5, minWidth: 0 }}>
                 <div data-key={c.k ?? ""} data-bound={list.length || undefined}
-                    title={list.map(a => a.context + " · " + (a.section ? a.section + " · " : "") + a.title).join("\n") || undefined}
+                    title={list.map(a => ctxName(a.context) + " · " + (a.section ? a.section + " · " : "") + a.title).join("\n") || undefined}
                     onClick={() => { if (c.off || !c.k) return; if (isMod) clickMod(c.k); else pick(c.k); }}
                     style={{
                         height: c.h ? rowH * c.h + 3 * (c.h - 1) : rowH, boxSizing: "border-box", padding: "2px 4px", display: "flex", flexDirection: "column", justifyContent: "space-between",
                         border: "1px solid " + (bad ? "var(--danger)" : list.length || hint ? "var(--accent)" : "var(--subBorder)"),
-                        backgroundColor: on ? "var(--chosenWindowButtonBackground)" : list.length ? "var(--subBackground)" : "var(--subSubBackground)",
+                        backgroundColor: on ? "var(--glass-chosen)" : list.length ? "var(--glass-sub)" : "var(--glass-subsub)",
                         color: on || list.length ? "var(--stressText)" : "var(--darkText)",
                         opacity: c.off ? .35 : 1, cursor: c.off ? "default" : "pointer", overflow: "hidden", position: "relative"
                     }}>
@@ -194,7 +206,7 @@ export function KeySettings() {
             stroke: list.length ? "var(--accent)" : "var(--primaryBorder)",
             strokeWidth: 1.2,
             style: { cursor: "pointer" } as React.CSSProperties,
-            children: <title>{name + (list.length ? "\n" + list.map(a => a.context + " · " + a.title).join("\n") : "")}</title>
+            children: <title>{name + (list.length ? "\n" + list.map(a => ctxName(a.context) + " · " + a.title).join("\n") : "")}</title>
         };
     }
 
@@ -222,9 +234,9 @@ export function KeySettings() {
     const shownCurrent = current ? displayBinding(current) : "";
     const here = sel ? at(sel) : [];
     const bad = conflicts(here);
-    const overridden = Object.keys(s.keys).length > 0 || Object.keys(s.keyModes).length > 0;
+    const overridden = Object.keys(s.keys).length > 0;
     const candidates = actions.filter(a => !a.fixed && !here.some(h => h.id === a.id) && inScope(a)
-        && (a.title + " " + a.context + " " + (a.section ?? "")).toLowerCase().includes(query.toLowerCase()));
+        && (a.title + " " + a.context + " " + ctxName(a.context) + " " + (a.section ?? "")).toLowerCase().includes(query.toLowerCase()));
 
     function remove(a: KeyEntry) {
         setBindings(a.id, bindingsOf(a.id, a.keys).filter(b => b.toLowerCase() !== current.toLowerCase()));
@@ -243,7 +255,7 @@ export function KeySettings() {
     const chip = (text: string, on: boolean, click: () => void, data: string) => (
         <span key={data} data-key-scope={data} onClick={click} style={{
             padding: "2px 8px", fontSize: 11, cursor: "pointer", border: "1px solid var(--subBorder)",
-            backgroundColor: on ? "var(--chosenWindowButtonBackground)" : "transparent", color: on ? "var(--stressText)" : "var(--primaryText)"
+            backgroundColor: on ? "var(--glass-chosen)" : "transparent", color: on ? "var(--stressText)" : "var(--primaryText)"
         }}>{text}</span>
     );
 
@@ -254,14 +266,14 @@ export function KeySettings() {
                 {(["us", "jis"] as const).map(l => (
                     <span key={l} data-key-layout={l} title={l === "jis" ? "Japanese" : "US"} onClick={() => updateSettings({ keyLayout: l })} style={{
                         padding: "1px 6px", marginRight: 4, fontSize: 11, cursor: "pointer", border: "1px solid var(--subBorder)",
-                        backgroundColor: layout === l ? "var(--chosenWindowButtonBackground)" : "transparent", color: layout === l ? "var(--stressText)" : "var(--darkText)"
+                        backgroundColor: layout === l ? "var(--glass-chosen)" : "transparent", color: layout === l ? "var(--stressText)" : "var(--darkText)"
                     }}>{l.toUpperCase()}</span>
                 ))}
-                {overridden && <BarButton title="Reset All" data-action="keys-reset" onClick={() => updateSettings({ keys: {}, keyModes: {} })}><Icons.reload size={12} /></BarButton>}
+                {overridden && <BarButton title="Reset All" data-action="keys-reset" onClick={() => updateSettings({ keys: {} })}><Icons.reload size={12} /></BarButton>}
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 4, padding: "8px 12px 0" }}>
                 {chip("All", !scope, () => setScope(null), "all")}
-                {contexts.map(c => chip(c, scope === c, () => setScope(c), c))}
+                {contexts.map(c => chip(ctxName(c), scope === c, () => setScope(c), c))}
             </div>
             <div tabIndex={0} data-keyboard
                 onKeyDown={e => {
@@ -300,7 +312,7 @@ export function KeySettings() {
                     </div>
                     {contexts.filter(c => here.some(a => a.context === c)).map(c => (
                         <div key={c} style={{ display: "flex", borderBottom: "1px solid var(--subBorder)" }}>
-                            <span className="dim small" style={{ width: 90, flexShrink: 0, padding: "6px 0" }}>{c}</span>
+                            <span className="dim small" style={{ width: 90, flexShrink: 0, padding: "6px 0" }}>{ctxName(c)}</span>
                             <div style={{ flex: 1, minWidth: 0 }}>
                                 {here.filter(a => a.context === c).map(a => (
                                     <div key={a.id} data-key-action={a.id} style={{ display: "flex", alignItems: "center", gap: 6, minHeight: 26 }}>
@@ -313,14 +325,14 @@ export function KeySettings() {
                                                         const chosen = keyMode(a.id, current) === m;
                                                         return (
                                                             <span key={m} data-key-mode-option={m} title={m === "toggle" ? "Toggle" : "Hold"} onClick={() => setKeyMode(a.id, current, m)}
-                                                                style={{ padding: "3px 6px", cursor: "pointer", display: "flex", backgroundColor: chosen ? "var(--chosenWindowButtonBackground)" : "transparent", color: chosen ? "var(--stressText)" : "var(--darkText)" }}>
+                                                                style={{ padding: "3px 6px", cursor: "pointer", display: "flex", backgroundColor: chosen ? "var(--glass-chosen)" : "transparent", color: chosen ? "var(--stressText)" : "var(--darkText)" }}>
                                                                 {m === "toggle" ? <Icons.toggle size={12} /> : <Icons.hold size={11} />}
                                                             </span>
                                                         );
                                                     })}
                                                 </span>
                                             )}
-                                            {(s.keys[a.id] || s.keyModes[a.id]) && <BarButton title="Reset" onClick={() => reset(a)}><Icons.reload size={10} /></BarButton>}
+                                            {s.keys[a.id] && <BarButton title="Reset" onClick={() => reset(a)}><Icons.reload size={10} /></BarButton>}
                                             <BarButton title="Remove" data-action="key-remove" onClick={() => remove(a)}><Icons.close size={10} /></BarButton>
                                         </>}
                                     </div>
@@ -337,7 +349,7 @@ export function KeySettings() {
                             <div style={{ maxHeight: 220, overflowY: "auto" }}>
                                 {contexts.filter(c => candidates.some(a => a.context === c)).map(c => (
                                     <div key={c} style={{ display: "flex" }}>
-                                        <span className="dim small" style={{ width: 90, flexShrink: 0, padding: "4px 0" }}>{c}</span>
+                                        <span className="dim small" style={{ width: 90, flexShrink: 0, padding: "4px 0" }}>{ctxName(c)}</span>
                                         <div style={{ flex: 1, minWidth: 0 }}>
                                             {candidates.filter(a => a.context === c).map(a => (
                                                 <div key={a.id} className="listElement" data-key-candidate={a.id} onClick={() => add(a)}

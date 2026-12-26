@@ -7,3 +7,4 @@ vmrm/release/
 .env
 imitate_*.png
 khaki_*.png
+*.vmrmplugin

@@ -124,3 +124,19 @@ pub fn icons_open_dir(app: AppHandle, sub: Option<String>) -> Result<(), String>
     }
     app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub fn splash_store(app: AppHandle, data: Vec<u8>) -> Result<(), String> {
+    if !data.starts_with(PNG) || data.len() > 4 * 1024 * 1024 {
+        return Err("not a PNG image (4 MB max)".into());
+    }
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("splash.png");
+    if fs::read(&path).ok().as_deref() == Some(&data[..]) {
+        return Ok(());
+    }
+    let tmp = dir.join("splash.png.tmp");
+    fs::write(&tmp, &data).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}

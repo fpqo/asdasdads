@@ -2,10 +2,11 @@ import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { SHADE } from "./canvasView";
+import { CloseCorner } from "./icons";
 
 export type Stamp = { v: number };
 
-export function CubePreview({ source, stamp, w, h }: { source: HTMLCanvasElement | null, stamp: Stamp, w: number, h: number }) {
+export function CubePreview({ source, stamp, w, h, onClose }: { source: HTMLCanvasElement | null, stamp: Stamp, w: number, h: number, onClose: () => void }) {
     const host = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
@@ -73,9 +74,12 @@ export function CubePreview({ source, stamp, w, h }: { source: HTMLCanvasElement
     }, [source, w, h]);
 
     return (
-        <div ref={host} data-cube onWheel={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()} style={{
+        <div data-cube onWheel={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()} style={{
             position: "absolute", right: 12, bottom: 30, width: 220, height: 220, zIndex: 2,
-            border: "1px solid var(--subBorder)", backgroundColor: "var(--subSubBackground)", cursor: "grab"
-        }} />
+            border: "1px solid var(--subBorder)", backgroundColor: "var(--glass-subsub)"
+        }}>
+            <div ref={host} style={{ width: "100%", height: "100%", cursor: "grab" }} />
+            <CloseCorner onClick={onClose} data="cube-close" />
+        </div>
     );
 }

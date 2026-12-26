@@ -9,11 +9,14 @@ import { ParticlePreview, type Sprite } from "./ParticlePreview";
 import { attachSprite, Bar, Deleter, rememberParticle, setParticle, SpritePicker, SpriteThumb, textureSprite } from "./ParticleDoc";
 import { specRunner } from "./specSim";
 import {
-    EMITTER_VARS, generate, hookLine, newSpec, PARTICLE_VARS, SPEC_SHAPES, specErrors,
+    EMITTER_VARS, generate, hookLines, newSpec, PARTICLE_VARS, SPEC_SHAPES, specErrors,
     pascal, type Ex, type GenFile, type SpecAxis, type SpecEntry, type SpecShape, type Stop, type V3x
 } from "./particleSpec";
+import { fxGens } from "./fxExport";
+import { codeTarget } from "./codeTarget";
 import { uid } from "./particles";
 import type { PackData } from "./pack";
+import { L } from "./i18n";
 
 type P = DocumentProps<PackData>;
 
@@ -39,7 +42,8 @@ function defaultParticlePkg(data: PackData) {
 export function codeOptions(data: PackData) {
     const lang = data.code?.lang ?? "java";
     const pkg = data.particlePkg && PKG.test(data.particlePkg) ? data.particlePkg : defaultParticlePkg(data);
-    return { lang, pkg, modid: data.namespace };
+    const target = data.mod ? codeTarget({ loader: data.mod.loader, minecraft: data.version, mappings: data.mod.mappings }) : null;
+    return { lang, pkg, modid: data.namespace, target, split: !!data.mod?.split };
 }
 
 export function ParticlePackage({ data, setData }: { data: PackData, setData: P["setData"] }) {
@@ -53,7 +57,7 @@ export function ParticlePackage({ data, setData }: { data: PackData, setData: P[
     return (
         <div style={{ display: "flex", alignItems: "center", gap: 6 }} data-particle-package>
             <Icon name="code" size={12} color="var(--darkText)" />
-            <span className="dim small">Particle Package</span>
+            <span className="dim small">{L("Particle Package")}</span>
             <input className={"textInput" + (ok ? "" : " invalid")} style={{ width: 280, height: 24 }} value={v} spellCheck={false} data-field="particle-package"
                 placeholder={defaultParticlePkg(data)}
                 onChange={e => setV(e.target.value.trim())} onBlur={commit} onKeyDown={e => e.key === "Enter" && (e.target as HTMLInputElement).blur()} />
@@ -61,16 +65,24 @@ export function ParticlePackage({ data, setData }: { data: PackData, setData: P[
     );
 }
 
+export function hookFiles(o: ReturnType<typeof codeOptions>) {
+    return o.target ? hookLines({ ...o, target: o.target }).map(h => ({ path: h.path, text: h.text + "\n" })) : [];
+}
+
 export function specFiles(data: PackData) {
     const specs = (data.particles ?? []).filter((p): p is SpecEntry => p.kind === "spec" && NAME.test(p.name) && specErrors(p).size === 0);
     const o = codeOptions(data);
-    return specs.length ? generate(specs, o, id => data.textures.find(t => t.id === id)?.path ?? null) : [];
+    const target = o.target;
+    if (!target) return [];
+    const path = (id: string) => data.textures.find(t => t.id === id)?.path ?? null;
+    const fx = fxGens(data.particles ?? [], o.modid, path);
+    return specs.length || fx.length ? generate(specs, { ...o, target }, path, fx) : [];
 }
 
 function Row({ label, icon, children }: { label?: string, icon?: IconName, children: React.ReactNode }) {
     return (
         <div style={{ display: "flex", alignItems: "center", gap: 3, padding: "2px 8px" }}>
-            <span className="dim" title={label} style={{ width: 44, flexShrink: 0, fontSize: 11, display: "flex", alignItems: "center" }}>
+            <span className="dim" title={label} style={{ width: 44, flexShrink: 0, fontSize: 11, display: "flex", alignItems: "center", whiteSpace: "nowrap", overflow: "hidden" }}>
                 {icon ? <Icon name={icon} size={11} color="var(--darkText)" /> : label}
             </span>
             {children}
@@ -134,8 +146,9 @@ export function SpecDoc({ props, entry }: { props: P, entry: SpecEntry }) {
     const files: GenFile[] = useMemo(() => {
         if (errors.size || !nameOk) return [];
         const mine = specFiles(data);
-        return [{ path: "register", text: hookLine(opts.lang, opts.pkg) + "\n" }, ...mine.filter(f => {
+        return [...hookFiles(opts), ...mine.filter(f => {
             const base = f.path.split("/").pop()!;
+            if (/\/particles\/[^/]+\.json$/.test(f.path)) return base === entry.name + ".json" || base === entry.name + "_emitter.json";
             return !/(Particle|Emitter)\.(java|kt)$/.test(base) || base.startsWith(pascal(entry.name));
         })];
     }, [entry, data.particles, data.textures, data.code, data.particlePkg, data.namespace, errors, nameOk]);
@@ -208,7 +221,7 @@ export function SpecDoc({ props, entry }: { props: P, entry: SpecEntry }) {
                 <input className={"textInput" + (nameOk ? "" : " invalid")} value={entry.name} spellCheck={false} data-field="spec-name" style={{ width: 150, height: 24 }}
                     onChange={e => update({ name: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_") }, "name")} />
                 <div style={{ flex: 1 }} />
-                <IconButton name="undo" title="Restart" data="particle-restart" onClick={() => setRestart(r => r + 1)} />
+                <IconButton name="undo" title={L("Restart")} data="particle-restart" onClick={() => setRestart(r => r + 1)} />
                 <Deleter onDelete={deleteEntry} />
             </Bar>
             <div style={{ padding: "4px 8px", borderBottom: "1px solid var(--subBorder)" }}><ParticlePackage data={data} setData={setData} /></div>
@@ -218,19 +231,19 @@ export function SpecDoc({ props, entry }: { props: P, entry: SpecEntry }) {
                         <ParticlePreview runner={runner} sprites={sprites} restart={restart} />
                     </div>
                     <div style={{ height: 200, flexShrink: 0, borderTop: "1px solid var(--subBorder)", display: "flex", flexDirection: "column" }} data-spec-code>
-                        <div style={{ display: "flex", alignItems: "center", height: 26, flexShrink: 0, borderBottom: "1px solid var(--subBorder)", backgroundColor: "var(--subSubBackground)", overflowX: "auto" }}>
+                        <div style={{ display: "flex", alignItems: "center", height: 26, flexShrink: 0, borderBottom: "1px solid var(--subBorder)", backgroundColor: "var(--glass-subsub)", overflowX: "auto" }}>
                             <div style={{ padding: "0 6px", display: "flex" }}><Icon name="code" size={11} color="var(--darkText)" /></div>
                             {files.map((f, i) => {
                                 const on = f === shown;
                                 return (
                                     <div key={f.path} data-code-tab={f.path.split("/").pop()} title={f.path} onClick={() => setTab(i)} style={{
                                         height: 26, display: "flex", alignItems: "center", padding: "0 8px", cursor: "pointer", fontSize: 11, whiteSpace: "nowrap",
-                                        color: on ? "var(--stressText)" : "var(--subText)", backgroundColor: on ? "var(--chosenWindowButtonBackground)" : "transparent"
+                                        color: on ? "var(--stressText)" : "var(--subText)", backgroundColor: on ? "var(--glass-chosen)" : "transparent"
                                     }}>{f.path.split("/").pop()}</div>
                                 );
                             })}
                             <div style={{ flex: 1 }} />
-                            {small(copied ? "check" : "copy", "Copy", copy, { disabled: !shown, data: "code-copy" })}
+                            {small(copied ? "check" : "copy", L("Copy"), copy, { disabled: !shown, data: "code-copy" })}
                         </div>
                         {shown ? (
                             <pre data-code style={{ flex: 1, margin: 0, padding: "4px 8px", overflow: "auto", fontSize: 11, fontFamily: "Consolas, monospace", userSelect: "text", whiteSpace: "pre" }}>{shown.text}</pre>
@@ -243,44 +256,44 @@ export function SpecDoc({ props, entry }: { props: P, entry: SpecEntry }) {
                     </div>
                 </div>
                 <div style={{ width: 300, flexShrink: 0, borderLeft: "1px solid var(--subBorder)", overflow: "auto" }} data-spec-props>
-                    {sec("emitter", "Emitter", "atom", <>
-                        <Row label="Rate" icon="clock">
+                    {sec("emitter", L("Emitter"), "atom", <>
+                        <Row label={L("Rate")} icon="clock">
                             <Choice value={entry.rateMode} options={["steady", "instant"]} width={70} data="rate-mode" onChange={v => update({ rateMode: v })} />
                             {ex("rate", EMITTER_VARS)}
                         </Row>
-                        <Row label="Life">
+                        <Row label={L("Life")}>
                             {ex("lifetime", EMITTER_VARS)}
-                            <Toggle on={entry.loop} icon="repeat" title="Loop" data="loop" onClick={() => update({ loop: !entry.loop })} />
+                            <Toggle on={entry.loop} icon="repeat" title={L("Loop")} data="loop" onClick={() => update({ loop: !entry.loop })} />
                         </Row>
-                        <Row label="Shape" icon="mesh">
+                        <Row label={L("Shape")} icon="mesh">
                             <Choice value={entry.shape} options={SPEC_SHAPES} data="shape" onChange={v => update({ shape: v as SpecShape })} />
                             {entry.shape === "disc" && <Choice value={entry.axis} options={["x", "y", "z"] as SpecAxis[]} width={40} data="axis" onChange={v => update({ axis: v })} />}
-                            {entry.shape !== "point" && <Toggle on={entry.surface} icon="outline" title="Surface" data="surface" onClick={() => update({ surface: !entry.surface })} />}
+                            {entry.shape !== "point" && <Toggle on={entry.surface} icon="outline" title={L("Surface")} data="surface" onClick={() => update({ surface: !entry.surface })} />}
                         </Row>
-                        {(entry.shape === "sphere" || entry.shape === "disc") && <Row label="Radius">{ex("radius", EMITTER_VARS)}</Row>}
-                        {entry.shape === "box" && <Row label="Size">{vec("box", EMITTER_VARS)}</Row>}
-                        <Row label="Offset" icon="crosshairs">{vec("offset", EMITTER_VARS)}</Row>
-                        <Row label="Dir">
+                        {(entry.shape === "sphere" || entry.shape === "disc") && <Row label={L("Radius")}>{ex("radius", EMITTER_VARS)}</Row>}
+                        {entry.shape === "box" && <Row label={L("Size")}>{vec("box", EMITTER_VARS)}</Row>}
+                        <Row label={L("Offset")} icon="crosshairs">{vec("offset", EMITTER_VARS)}</Row>
+                        <Row label={L("Dir")}>
                             <Choice value={entry.direction} options={["outwards", "inwards", "custom"]} data="direction" onChange={v => update({ direction: v })} />
                         </Row>
                         {entry.direction === "custom" && <Row label="">{vec("dir", EMITTER_VARS)}</Row>}
-                        <Row label="Speed">{ex("speed", EMITTER_VARS)}</Row>
+                        <Row label={L("Speed")}>{ex("speed", EMITTER_VARS)}</Row>
                     </>)}
-                    {sec("particle", "Particle", "burst", <>
-                        <Row label="Life" icon="clock">{ex("life", PARTICLE_VARS)}</Row>
-                        <Row label="Accel" icon="wind">{vec("accel", PARTICLE_VARS)}</Row>
-                        <Row label="Drag">{ex("drag", PARTICLE_VARS)}</Row>
-                        <Row label="Rotation" icon="redo">{ex("rotation", PARTICLE_VARS)}{ex("spin", PARTICLE_VARS)}</Row>
-                        <Row label="Size" icon="ruler">{ex("size", PARTICLE_VARS)}</Row>
+                    {sec("particle", L("Particle"), "burst", <>
+                        <Row label={L("Life")} icon="clock">{ex("life", PARTICLE_VARS)}</Row>
+                        <Row label={L("Accel")} icon="wind">{vec("accel", PARTICLE_VARS)}</Row>
+                        <Row label={L("Drag")}>{ex("drag", PARTICLE_VARS)}</Row>
+                        <Row label={L("Rotation")} icon="redo">{ex("rotation", PARTICLE_VARS)}{ex("spin", PARTICLE_VARS)}</Row>
+                        <Row label={L("Size")} icon="ruler">{ex("size", PARTICLE_VARS)}</Row>
                         <Row label="">
-                            <Toggle on={entry.collide} icon="cube" title="Collision" data="collide" onClick={() => update({ collide: !entry.collide })} />
-                            {entry.collide && <Toggle on={entry.expire} icon="xmark" title="Expire on Contact" data="expire" onClick={() => update({ expire: !entry.expire })} />}
-                            <Toggle on={entry.translucent} icon="droplet" title="Translucent" data="translucent" onClick={() => update({ translucent: !entry.translucent })} />
-                            <Toggle on={entry.glow} icon="lightbulb" title="Fullbright" data="glow" onClick={() => update({ glow: !entry.glow })} />
+                            <Toggle on={entry.collide} icon="cube" title={L("Collision")} data="collide" onClick={() => update({ collide: !entry.collide })} />
+                            {entry.collide && <Toggle on={entry.expire} icon="xmark" title={L("Expire on Contact")} data="expire" onClick={() => update({ expire: !entry.expire })} />}
+                            <Toggle on={entry.translucent} icon="droplet" title={L("Translucent")} data="translucent" onClick={() => update({ translucent: !entry.translucent })} />
+                            <Toggle on={entry.glow} icon="lightbulb" title={L("Fullbright")} data="glow" onClick={() => update({ glow: !entry.glow })} />
                         </Row>
                     </>)}
-                    {sec("color", "Color", "palette", <>
-                        <Row label="Mode">
+                    {sec("color", L("Color"), "palette", <>
+                        <Row label={L("Mode")}>
                             <Choice value={entry.colorMode} options={["constant", "gradient", "expression"]} data="color-mode" onChange={v => update({ colorMode: v })} />
                         </Row>
                         {entry.colorMode === "constant" && (
@@ -294,11 +307,11 @@ export function SpecDoc({ props, entry }: { props: P, entry: SpecEntry }) {
                                 <Num value={s.t} min={0} max={1} step={.05} width={52} data={`stop-t-${i}`} onChange={v => setStop(i, { t: v }, "t")} />
                                 <Color value={s.color} data={`stop-color-${i}`} onChange={v => setStop(i, { color: v }, "c")} />
                                 <Num value={s.alpha} min={0} max={1} step={.05} data={`stop-alpha-${i}`} onChange={v => setStop(i, { alpha: v }, "a")} />
-                                {small("xmark", "Remove", () => update({ gradient: entry.gradient.filter((_, j) => j !== i) }), { disabled: entry.gradient.length <= 1, data: "stop-remove" })}
+                                {small("xmark", L("Remove"), () => update({ gradient: entry.gradient.filter((_, j) => j !== i) }), { disabled: entry.gradient.length <= 1, data: "stop-remove" })}
                             </Row>
                         ))}
                         {entry.colorMode === "gradient" && (
-                            <Row label="">{small("plus", "Add", () => update({ gradient: [...entry.gradient, { t: 1, color: entry.gradient[entry.gradient.length - 1]?.color ?? "#ffffff", alpha: 1 }] }), { data: "stop-add" })}</Row>
+                            <Row label="">{small("plus", L("Add"), () => update({ gradient: [...entry.gradient, { t: 1, color: entry.gradient[entry.gradient.length - 1]?.color ?? "#ffffff", alpha: 1 }] }), { data: "stop-add" })}</Row>
                         )}
                         {entry.colorMode === "expression" && ["R", "G", "B", "A"].map((c, i) => (
                             <Row key={c} label={c}>
@@ -307,8 +320,8 @@ export function SpecDoc({ props, entry }: { props: P, entry: SpecEntry }) {
                             </Row>
                         ))}
                     </>)}
-                    {sec("sprites", "Sprites", "image", <>
-                        <Row label="Frames">
+                    {sec("sprites", L("Sprites"), "image", <>
+                        <Row label={L("Frames")}>
                             <Choice value={entry.frames} options={["random", "age"]} data="frames" onChange={v => update({ frames: v })} />
                         </Row>
                         {frames.map((t, i) => (
@@ -316,13 +329,13 @@ export function SpecDoc({ props, entry }: { props: P, entry: SpecEntry }) {
                                 <span className="dim" style={{ width: 14, fontSize: 10 }}>{i}</span>
                                 <SpriteThumb t={t} />
                                 <span style={{ flex: 1, minWidth: 0, fontSize: 12, fontWeight: 100, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.path.replace(/^particle\//, "")}</span>
-                                {small("pen", "Open", () => open(t.id), { data: "sprite-open" })}
-                                {small("xmark", "Remove", () => update({ textures: entry.textures.filter(x => x !== t.id) }), { data: "sprite-remove" })}
+                                {small("pen", L("Open"), () => open(t.id), { data: "sprite-open" })}
+                                {small("xmark", L("Remove"), () => update({ textures: entry.textures.filter(x => x !== t.id) }), { data: "sprite-remove" })}
                             </div>
                         ))}
                     </>, <>
                         <SpritePicker data={data} exclude={entry.textures} onPick={t => { rememberParticle(project.id, entry); attachSprite(props, entry.id, t); }} />
-                        {small("plus", "New Sprite", addSprite, { data: "sprite-add" })}
+                        {small("plus", L("New Sprite"), addSprite, { data: "sprite-add" })}
                     </>)}
                 </div>
             </div>

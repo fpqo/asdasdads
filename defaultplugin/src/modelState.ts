@@ -38,6 +38,17 @@ export function onView(fn: (cmd: ViewCommand) => void) {
     return () => { viewListeners.delete(fn); };
 }
 
+const revealListeners = new Set<(id: string, part: number) => void>();
+
+export function revealPart(id: string, part: number) {
+    revealListeners.forEach(l => l(id, part));
+}
+
+export function onRevealPart(fn: (id: string, part: number) => void) {
+    revealListeners.add(fn);
+    return () => { revealListeners.delete(fn); };
+}
+
 export function hiddenParts(geo: Geometry, hidden: string[] | undefined) {
     const out = new Uint8Array(geo.parts.length);
     if (!hidden?.length) return out;
@@ -52,14 +63,27 @@ export function hiddenParts(geo: Geometry, hidden: string[] | undefined) {
     return out;
 }
 
-export function partFaces(geo: Geometry, part: number) {
-    const inside = (i: number) => {
-        let k = i, guard = 0;
-        while (k >= 0 && guard++ < 64) {
-            if (k === part) return true;
-            k = geo.parts[k].parent;
-        }
-        return false;
-    };
-    return geo.faces.map((f, i) => inside(f.part) ? i : -1).filter(i => i >= 0);
+const faceIndexes = new WeakMap<Geometry, number[][]>();
+
+export function partFaceIndex(geo: Geometry) {
+    let index = faceIndexes.get(geo);
+    if (!index) {
+        const out: number[][] = geo.parts.map(() => []);
+        geo.faces.forEach((f, i) => {
+            let k = f.part, guard = 0;
+            while (k >= 0 && guard++ < 64) {
+                const list = out[k];
+                if (!list) break;
+                if (list[list.length - 1] !== i) list.push(i);
+                k = geo.parts[k].parent;
+            }
+        });
+        index = out;
+        faceIndexes.set(geo, index);
+    }
+    return index;
+}
+
+export function partFaces(geo: Geometry, part: number): readonly number[] {
+    return partFaceIndex(geo)[part] ?? [];
 }

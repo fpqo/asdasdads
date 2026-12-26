@@ -8,7 +8,8 @@ import { createProject, projects } from "../../system/projects";
 import { openProjectWindow } from "../../system/windows";
 import { errorText, showNotice, useStore } from "../../system/store";
 import { Icons } from "../../ui/icons";
-import { SquareButton, TypeIcon } from "../../ui/common";
+import { SquareButton, TypeIcon, typeIconName } from "../../ui/common";
+import { useTr } from "../../system/i18n";
 
 function valid(pattern: string | undefined, value: OptionValue) {
   if (!pattern) return true;
@@ -33,6 +34,9 @@ function bytesToDataUrl(bytes: Uint8Array, type: string) {
 function NewProject({ typeKey, onCreated }: { typeKey: string | null, onCreated: () => void }) {
   const types = useStore(projectTypes);
   const type = types.find(t => t.key === typeKey) ?? types[0];
+  const tr = useTr();
+  const T = (text: string) => tr(type?.plugin, text);
+  const choiceText = (c: OptionValue) => typeof c === "string" ? T(c) : String(c);
   const [values, setValues] = useState<Record<string, OptionValue>>({});
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -117,7 +121,7 @@ function NewProject({ typeKey, onCreated }: { typeKey: string | null, onCreated:
   async function generate(o: ProjectOption) {
     if (!o.generate) return;
     try {
-      const url = await o.generate(options, name.trim() || type.name);
+      const url = await o.generate(options, name.trim() || T(type.name));
       setValues(v => ({ ...v, [o.id]: url }));
     } catch (e) {
       showNotice(errorText(e));
@@ -134,7 +138,7 @@ function NewProject({ typeKey, onCreated }: { typeKey: string | null, onCreated:
         await openProjectWindow(existing);
         return;
       }
-      const p = await createProject(name.trim() || type.name, type.key, options);
+      const p = await createProject(name.trim() || T(type.name), type.key, options);
       setName("");
       onCreated();
       await openProjectWindow(p);
@@ -156,7 +160,7 @@ function NewProject({ typeKey, onCreated }: { typeKey: string | null, onCreated:
     const set = (v: OptionValue) => setValues(s => ({ ...s, [o.id]: v }));
     if (o.kind === "folder" || o.kind === "file") return (
       <div className="wizardControl">
-        <SquareButton onClick={() => pick(o)} title={o.label ?? o.id}>
+        <SquareButton onClick={() => pick(o)} title={o.label ? T(o.label) : o.id}>
           {o.kind === "folder" ? (value ? <Icons.folderOpen size={14} /> : <Icons.folder size={14} />) : <Icons.file size={13} />}
         </SquareButton>
         {value !== "" && (
@@ -178,21 +182,21 @@ function NewProject({ typeKey, onCreated }: { typeKey: string | null, onCreated:
       </div>
     );
     if (o.choices && o.choices.length > 8) return (
-      <select className="wizardSelect" data-option={o.id} title={o.label ?? o.id} value={String(value)}
+      <select className="wizardSelect" data-option={o.id} title={o.label ? T(o.label) : o.id} value={String(value)}
         onChange={e => { const c = o.choices!.find(x => String(x) === e.target.value); set(c ?? e.target.value); }}>
-        {o.choices.map(c => <option key={String(c)} value={String(c)}>{String(c)}</option>)}
+        {o.choices.map(c => <option key={String(c)} value={String(c)}>{choiceText(c)}</option>)}
       </select>
     );
     if (o.choices) return (
-      <div className="choice" title={o.label ?? o.id}>
+      <div className="choice" title={o.label ? T(o.label) : o.id}>
         {o.choices.map(c => (
-          <div key={String(c)} className={"choiceItem" + (value === c ? " chosen" : "")} data-choice={String(c)} onClick={() => set(c)}>{c}</div>
+          <div key={String(c)} className={"choiceItem" + (value === c ? " chosen" : "")} data-choice={String(c)} onClick={() => set(c)}>{choiceText(c)}</div>
         ))}
       </div>
     );
     return (
       <input className={"textInput wizardText" + (valid(o.pattern, value) ? "" : " invalid")} data-option={o.id}
-        value={String(value)} placeholder={o.label ?? o.id} spellCheck={false}
+        value={String(value)} placeholder={o.label ? T(o.label) : o.id} spellCheck={false}
         onChange={e => set(e.target.value)} onKeyDown={enter} />
     );
   }
@@ -200,10 +204,10 @@ function NewProject({ typeKey, onCreated }: { typeKey: string | null, onCreated:
   return (
     <div className="page wizard" data-type={type.key}>
       <div className="wizardHead">
-        <TypeIcon icon={type.icon} size={32} />
+        <TypeIcon icon={type.icon} name={typeIconName(type)} size={32} />
         <div>
-          <div className="wizardTitle">{type.name}</div>
-          {type.description && <div className="dim small">{type.description}</div>}
+          <div className="wizardTitle">{T(type.name)}</div>
+          {type.description && <div className="dim small">{T(type.description)}</div>}
         </div>
       </div>
       {steps.length > 1 && (
@@ -212,7 +216,7 @@ function NewProject({ typeKey, onCreated }: { typeKey: string | null, onCreated:
             <div key={s.key} data-step={s.title} className={"wizardStep" + (i === current ? " chosen" : "") + (i < current ? " done" : "") + (reachable(i) ? "" : " disabled")}
               onClick={() => reachable(i) && setStep(i)}>
               <span className="wizardNumber">{i < current ? <Icons.check size={9} /> : i + 1}</span>
-              <span>{s.title}</span>
+              <span>{s.key ? T(s.title) : s.title}</span>
             </div>
           ))}
         </div>
@@ -221,13 +225,13 @@ function NewProject({ typeKey, onCreated }: { typeKey: string | null, onCreated:
         {page.key === NAME_STEP && (
           <div className="wizardRow">
             <span className="wizardLabel">Name</span>
-            <input className="textInput wizardText" value={name} placeholder={type.name} spellCheck={false} data-field="name"
+            <input className="textInput wizardText" value={name} placeholder={T(type.name)} spellCheck={false} data-field="name"
               onChange={e => setName(e.target.value)} onKeyDown={enter} />
           </div>
         )}
         {page.options.map(o => (
           <div key={o.id} className="wizardRow" data-option-row={o.id}>
-            <span className="wizardLabel">{o.label ?? o.id}</span>
+            <span className="wizardLabel">{o.label ? T(o.label) : o.id}</span>
             {control(o)}
           </div>
         ))}

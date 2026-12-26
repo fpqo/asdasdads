@@ -1,3 +1,4 @@
+import { L } from "./i18n";
 const CRC_TABLE = (() => {
     const t = new Uint32Array(256);
     for (let n = 0; n < 256; n++) {
@@ -20,28 +21,75 @@ function dosTime(d: Date) {
     return { time, date };
 }
 
-export function zip(files: { path: string, data: Uint8Array | string }[]) {
+export type RawEntry = { path: string, name: Uint8Array, method: number, flags: number, time: number, date: number, crc: number, size: number, bytes: Uint8Array };
+
+export type ZipItem = { path: string, data: Uint8Array | string } | RawEntry;
+
+export function readZip(buf: Uint8Array): RawEntry[] {
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    let end = -1;
+    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+        if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
+    }
+    if (end < 0) throw new Error(L("This file is not a zip."));
+    const count = view.getUint16(end + 10, true);
+    let p = view.getUint32(end + 16, true);
+    if (count === 0xffff || p === 0xffffffff) throw new Error(L("Zip64 is not supported."));
+    const dec = new TextDecoder();
+    const out: RawEntry[] = [];
+    for (let i = 0; i < count; i++) {
+        if (view.getUint32(p, true) !== 0x02014b50) throw new Error(L("The zip is damaged."));
+        const flags = view.getUint16(p + 8, true);
+        const method = view.getUint16(p + 10, true);
+        const time = view.getUint16(p + 12, true), date = view.getUint16(p + 14, true);
+        const crc = view.getUint32(p + 16, true);
+        const csize = view.getUint32(p + 20, true), size = view.getUint32(p + 24, true);
+        const nameLen = view.getUint16(p + 28, true), extraLen = view.getUint16(p + 30, true), commentLen = view.getUint16(p + 32, true);
+        const offset = view.getUint32(p + 42, true);
+        if (csize === 0xffffffff || size === 0xffffffff || offset === 0xffffffff) throw new Error(L("Zip64 is not supported."));
+        const name = buf.slice(p + 46, p + 46 + nameLen);
+        if (view.getUint32(offset, true) !== 0x04034b50) throw new Error(L("The zip is damaged."));
+        const start = offset + 30 + view.getUint16(offset + 26, true) + view.getUint16(offset + 28, true);
+        out.push({ path: dec.decode(name).replace(/\\/g, "/"), name, method, flags, time, date, crc, size, bytes: buf.subarray(start, start + csize) });
+        p += 46 + nameLen + extraLen + commentLen;
+    }
+    return out;
+}
+
+export async function entryBytes(e: RawEntry) {
+    if (e.method === 0) return e.bytes;
+    if (e.method !== 8) return null;
+    const stream = new Blob([e.bytes as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+export function zip(files: ZipItem[]) {
     const enc = new TextEncoder();
-    const { time, date } = dosTime(new Date());
+    const now = dosTime(new Date());
     const parts: Uint8Array[] = [];
     const central: Uint8Array[] = [];
     let offset = 0;
 
     for (const f of files) {
-        const name = enc.encode(f.path);
-        const data = typeof f.data === "string" ? enc.encode(f.data) : f.data;
-        const crc = crc32(data);
+        const raw = "bytes" in f ? f : null;
+        const name = raw ? raw.name : enc.encode(f.path);
+        const data = raw ? raw.bytes : typeof (f as { data: Uint8Array | string }).data === "string" ? enc.encode((f as { data: string }).data) : (f as { data: Uint8Array }).data;
+        const crc = raw ? raw.crc : crc32(data);
+        const size = raw ? raw.size : data.length;
+        const method = raw ? raw.method : 0;
+        const flags = raw ? raw.flags & ~0x8 : 0x0800;
+        const time = raw ? raw.time : now.time, date = raw ? raw.date : now.date;
 
         const local = new DataView(new ArrayBuffer(30));
         local.setUint32(0, 0x04034b50, true);
         local.setUint16(4, 20, true);
-        local.setUint16(6, 0x0800, true);
-        local.setUint16(8, 0, true);
+        local.setUint16(6, flags, true);
+        local.setUint16(8, method, true);
         local.setUint16(10, time, true);
         local.setUint16(12, date, true);
         local.setUint32(14, crc, true);
         local.setUint32(18, data.length, true);
-        local.setUint32(22, data.length, true);
+        local.setUint32(22, size, true);
         local.setUint16(26, name.length, true);
         local.setUint16(28, 0, true);
         parts.push(new Uint8Array(local.buffer), name, data);
@@ -50,13 +98,13 @@ export function zip(files: { path: string, data: Uint8Array | string }[]) {
         cd.setUint32(0, 0x02014b50, true);
         cd.setUint16(4, 20, true);
         cd.setUint16(6, 20, true);
-        cd.setUint16(8, 0x0800, true);
-        cd.setUint16(10, 0, true);
+        cd.setUint16(8, flags, true);
+        cd.setUint16(10, method, true);
         cd.setUint16(12, time, true);
         cd.setUint16(14, date, true);
         cd.setUint32(16, crc, true);
         cd.setUint32(20, data.length, true);
-        cd.setUint32(24, data.length, true);
+        cd.setUint32(24, size, true);
         cd.setUint16(28, name.length, true);
         cd.setUint32(42, offset, true);
         central.push(new Uint8Array(cd.buffer), name);

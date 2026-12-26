@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { SvgIcon, svgs } from "./icons";
+import { L } from "./i18n";
+import { api } from "./runtime";
 
 export type RadialItem = { id: string, title: string, icon?: string, color?: string, on?: boolean };
 export type RadialPage = { name: string, items: RadialItem[] };
@@ -43,6 +45,7 @@ export function Radial({ x, y, pages, page, setPage, onPick, onClose, dragButton
     onClose: () => void,
     dragButton: boolean
 }) {
+    const look = api().theme?.useLook("radial", { round: true, float: true, fill: "var(--subSubBackground)" }) ?? null;
     const [hover, setHover] = useState<string | null>(null);
     const moved = useRef(false);
     const current = pages[Math.max(0, Math.min(pages.length - 1, page))] ?? { name: "", items: [] };
@@ -92,18 +95,19 @@ export function Radial({ x, y, pages, page, setPage, onPick, onClose, dragButton
             onContextMenu={e => e.preventDefault()}
             onWheel={e => turn(e.deltaY > 0 ? 1 : -1)}>
             <div style={{ position: "absolute", left: cx, top: cy, width: 0, height: 0 }}>
-                <div style={{
+                <div className={look?.className} style={{
                     position: "absolute", left: -38, top: -38, width: 76, height: 76, borderRadius: "50%",
-                    backgroundColor: "var(--subSubBackground)", border: "1px solid var(--primaryBorder)",
+                    ...(look ? look.style : { backgroundColor: "var(--subSubBackground)" }), border: "1px solid var(--primaryBorder)",
                     boxShadow: "0 4px 16px rgba(0,0,0,.35)", display: "flex", flexDirection: "column",
                     alignItems: "center", justifyContent: "center", gap: 2
                 }}>
+                    {look?.layers}
                     <span data-radial-page={current.name} style={{ fontSize: 11, fontWeight: 100, maxWidth: 60, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--stressText)" }}>{current.name}</span>
                     {pages.length > 1 && (
                         <div style={{ display: "flex", gap: 6 }}>
-                            <div title="Previous" data-radial-prev onClick={() => turn(-1)} style={{ padding: 3 }}><SvgIcon svg={svgs.chevronLeft} size={9} color="var(--darkText)" /></div>
+                            <div title={L("Previous")} data-radial-prev onClick={() => turn(-1)} style={{ padding: 3 }}><SvgIcon svg={svgs.chevronLeft} size={9} color="var(--darkText)" /></div>
                             <span style={{ fontSize: 9, color: "var(--darkText)" }}>{page + 1}/{pages.length}</span>
-                            <div title="Next" data-radial-next onClick={() => turn(1)} style={{ padding: 3 }}><SvgIcon svg={svgs.chevronRight} size={9} color="var(--darkText)" /></div>
+                            <div title={L("Next")} data-radial-next onClick={() => turn(1)} style={{ padding: 3 }}><SvgIcon svg={svgs.chevronRight} size={9} color="var(--darkText)" /></div>
                         </div>
                     )}
                 </div>
@@ -111,7 +115,7 @@ export function Radial({ x, y, pages, page, setPage, onPick, onClose, dragButton
                     const [dx, dy] = pos[i];
                     const h = hover === item.id;
                     return (
-                        <div key={item.id + i} title={item.title} data-radial-item={item.id}
+                        <div key={item.id + i} title={item.title} data-radial-item={item.id} className={item.color ? undefined : look?.className}
                             onPointerEnter={() => setHover(item.id)} onPointerLeave={() => setHover(null)}
                             onClick={() => { onPick(item); onClose(); }}
                             style={{
@@ -120,8 +124,9 @@ export function Radial({ x, y, pages, page, setPage, onPick, onClose, dragButton
                                 border: "2px solid " + (item.on ? "var(--stressText)" : h ? "var(--chosenWindowButtonBackground)" : "var(--primaryBorder)"),
                                 boxShadow: "0 2px 8px rgba(0,0,0,.3)",
                                 transform: h ? "scale(1.18)" : "none", transition: "transform .1s",
-                                ...(item.color ? checkerBg(item.color) : { backgroundColor: "var(--subSubBackground)" })
+                                ...(item.color ? checkerBg(item.color) : look ? look.style : { backgroundColor: "var(--subSubBackground)" })
                             }}>
+                            {!item.color && look?.layers}
                             {item.icon && <SvgIcon svg={item.icon} size={13} color={h || item.on ? "var(--stressText)" : "var(--subText)"} />}
                         </div>
                     );

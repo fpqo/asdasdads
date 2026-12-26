@@ -1,0 +1,33 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "site",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "5517",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "C:/Users/taka9/Downloads/vmrm"
+      ],
+      "port": 5517
+    },
+    {
+      "name": "lgdemo",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "5521",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "C:/Users/taka9/AppData/Local/Temp/claude/s/041749517880/scratchpad/lgdemo"
+      ],
+      "port": 5521
+    }
+  ]
+}

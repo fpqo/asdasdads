@@ -1,6 +1,6 @@
 import type { WorkspaceContext } from "vmrm-sdk";
 import { average, compositeLayers, compositeRegion, grayValue, mix, toImageData, valueToHex, valueToMask, type Layer, type Region, type Texture } from "./layers";
-import { patternAt, PEN, pixelTool, SMUDGE, spacingStep, stampCells, type BrushInfo, type BrushSetting } from "./brushes";
+import { patternAt, PEN, pixelTool, SMUDGE, spacingStep, stampCells, stampTri, type BrushInfo, type BrushSetting } from "./brushes";
 import { updateTexture } from "./texture";
 import type { PackData } from "./pack";
 
@@ -139,7 +139,7 @@ export function strokeCells(st: Stroke, cells: [number, number][], skipFirst: bo
         const carry = st.carry ??= new Map();
         const first = carry.size === 0;
         const hits: { i: number, x: number, y: number, key: string, s: number }[] = [];
-        for (const [dx, dy, s] of stampCells(st.brush, st.setting.size, cx, cy, random)) {
+        for (const [dx, dy, s] of stampCells(st.brush, st.setting.size, cx, cy, random, st.setting)) {
             if (s <= 0) continue;
             let x = cx + dx, y = cy + dy;
             if (st.wrap) {
@@ -171,7 +171,8 @@ export function strokeCells(st: Stroke, cells: [number, number][], skipFirst: bo
             grow(h.x, h.y);
         }
     };
-    const step = spacingStep(st.brush, st.setting.size);
+    const step = spacingStep(st.setting.spacing ?? st.brush.spacing, st.setting.size);
+    if (st.tool !== SMUDGE && !st.perfect) return fastCells(st, cells, skipFirst, step, opacity);
     cells.forEach(([cx, cy], idx) => {
         if (skipFirst && idx === 0) return;
         if (step > 1) {
@@ -180,7 +181,7 @@ export function strokeCells(st: Stroke, cells: [number, number][], skipFirst: bo
             st.lastStamp = [cx, cy];
         }
         if (st.tool === SMUDGE) return smudgeAt(cx, cy);
-        for (const [dx, dy, s] of stampCells(st.brush, st.setting.size, cx, cy, random)) {
+        for (const [dx, dy, s] of stampCells(st.brush, st.setting.size, cx, cy, random, st.setting)) {
             if (s <= 0) continue;
             let x = cx + dx, y = cy + dy;
             if (st.wrap) {
@@ -205,6 +206,56 @@ export function strokeCells(st: Stroke, cells: [number, number][], skipFirst: bo
             grow(x, y);
         }
     });
+    if (x1 < 0) return null;
+    st.changed = true;
+    const r = { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+    live.forEach(f => f(st, r));
+    return r;
+}
+
+function fastCells(st: Stroke, cells: [number, number][], skipFirst: boolean, step: number, opacity: number): Region | null {
+    const px = st.px, base = st.base, cover = st.cover, sel = st.sel, w = st.w, h = st.h, wrap = st.wrap;
+    const overlap = st.setting.overlap, brush = st.brush, pattern = !!brush.pattern, size = st.setting.size;
+    const advance = !!(st.setting.sizeJitter || st.setting.angleJitter || st.setting.scatter);
+    let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
+    for (let idx = 0; idx < cells.length; idx++) {
+        if (skipFirst && idx === 0) continue;
+        const cx = cells[idx][0], cy = cells[idx][1];
+        if (step > 1) {
+            const last = st.lastStamp;
+            if (last && Math.hypot(cx - last[0], cy - last[1]) < step) continue;
+            st.lastStamp = [cx, cy];
+        }
+        const t = stampTri(brush, size, cx, cy, random, st.setting, advance);
+        const d = t.d, n = t.n, ox = t.ox, oy = t.oy;
+        for (let k = 0; k < n; k++) {
+            const dx = d[k * 3] + ox, dy = d[k * 3 + 1] + oy;
+            const s = Math.max(0, Math.min(1, pattern ? d[k * 3 + 2] * patternAt(brush, cx + dx, cy + dy) : d[k * 3 + 2]));
+            if (s <= 0) continue;
+            let x = cx + dx, y = cy + dy;
+            if (wrap) {
+                x = ((x % w) + w) % w;
+                y = ((y % h) + h) % h;
+            }
+            if (x < 0 || y < 0 || x >= w || y >= h) continue;
+            const i = y * w + x;
+            if (sel && !sel[i]) continue;
+            let v: number;
+            if (overlap) {
+                v = st.pixel(px[i], x, y, s * opacity);
+            } else {
+                if (s <= cover[i]) continue;
+                cover[i] = s;
+                v = st.pixel(base[i], x, y, s * opacity);
+            }
+            if (v === px[i]) continue;
+            px[i] = v;
+            if (x < x0) x0 = x;
+            if (y < y0) y0 = y;
+            if (x > x1) x1 = x;
+            if (y > y1) y1 = y;
+        }
+    }
     if (x1 < 0) return null;
     st.changed = true;
     const r = { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };

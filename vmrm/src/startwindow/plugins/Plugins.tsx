@@ -7,6 +7,12 @@ import { Icons } from "../../ui/icons";
 import { BarButton } from "../../ui/common";
 import { Markdown } from "../../ui/Markdown";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke } from "@tauri-apps/api/core";
+import { createPortal } from "react-dom";
+import type { Manifest } from "vmrm-sdk";
+import { validateManifest } from "vmrm-sdk/shared";
+import { permissionInfo } from "../../system/plugin/permissions";
+import { useTr } from "../../system/i18n";
 
 const SAFE_URL = /^https?:\/\/\S+$/i;
 
@@ -22,8 +28,73 @@ function authorsOf(plugin: PluginRecord) {
     return list;
 }
 
+function PermissionList({ list }: { list: string[] }) {
+    if (!list.length) return <div className="dim small" data-permissions="none">No permissions</div>;
+    return (
+        <div className="permissionList" data-permissions>
+            {list.map(p => {
+                const info = permissionInfo(p);
+                return (
+                    <div key={p} className={"permissionItem" + (info.risky ? " risky" : "")} data-permission={p}>
+                        <span className="permissionTitle">{info.risky && <Icons.warning size={11} />}{info.title}</span>
+                        <span className="dim small">{info.text}</span>
+                    </div>
+                );
+            })}
+        </div>
+    );
+}
+
+type Ask = { manifest: Manifest, errors: string[], resolve: (ok: boolean) => void };
+let askInstall: ((a: Ask) => void) | null = null;
+
+async function confirmInstall(path: string) {
+    let manifest: Manifest;
+    try {
+        manifest = JSON.parse(await invoke<string>("plugin_manifest", { path }));
+    } catch (e) {
+        throw new Error("Not a VMRM plugin: " + errorText(e));
+    }
+    const errors = validateManifest(manifest);
+    if (!askInstall) return true;
+    return new Promise<boolean>(resolve => askInstall!({ manifest, errors, resolve }));
+}
+
+function InstallDialog({ ask, done }: { ask: Ask, done: (ok: boolean) => void }) {
+    const m = ask.manifest;
+    const authors = [m.author, ...(m.authors ?? []).map(a => typeof a === "string" ? a : a.name)].filter((a, i, l): a is string => !!a && l.indexOf(a) === i);
+    useEffect(() => {
+        const key = (e: KeyboardEvent) => { if (e.key === "Escape") done(false); };
+        window.addEventListener("keydown", key);
+        return () => window.removeEventListener("keydown", key);
+    }, []);
+    return createPortal(
+        <div className="installBack" onClick={() => done(false)}>
+            <div className="installDialog" data-install-dialog={m.id} onClick={e => e.stopPropagation()}>
+                <div className="installHead">
+                    <Icons.plugin size={20} />
+                    <span style={{ color: "var(--stressText)" }}>{m.name ?? m.id}</span>
+                    <span className="dim small">{m.version}</span>
+                </div>
+                <div className="installBody">
+                    {m.description && <div>{m.description}</div>}
+                    <div className="dim small">{[authors.join(", "), m.id].filter(Boolean).join(" · ")}</div>
+                    <PermissionList list={Array.isArray(m.permissions) ? m.permissions : []} />
+                    {ask.errors.map((e, i) => <div key={i} className="small dangerText">{e}</div>)}
+                </div>
+                <div className="installButtons">
+                    <div className="installButton" data-action="install-cancel" onClick={() => done(false)}>Cancel</div>
+                    <div className={"installButton primary" + (ask.errors.length ? " disabled" : "")} data-action="install-confirm" onClick={() => !ask.errors.length && done(true)}>Install</div>
+                </div>
+            </div>
+        </div>,
+        document.body
+    );
+}
+
 function PluginPage({ plugin, onBack }: { plugin: PluginRecord, onBack: () => void }) {
     const m = plugin.manifest;
+    const tr = useTr();
     const authors = authorsOf(plugin);
     const links = ([["Homepage", m?.homepage], ["Source", m?.source], ["Issues", m?.issues]] as [string, string | undefined][]).filter((l): l is [string, string] => !!l[1]);
     const row = (label: string, value: React.ReactNode) => (
@@ -33,7 +104,7 @@ function PluginPage({ plugin, onBack }: { plugin: PluginRecord, onBack: () => vo
         <div className="page" data-plugin-page={plugin.key}>
             <div className="pageBar" style={{ paddingLeft: 0 }}>
                 <BarButton onClick={onBack} title="Back"><Icons.back size={14} /></BarButton>
-                <span style={{ color: "var(--stressText)" }}>{m?.name ?? plugin.dir}</span>
+                <span style={{ color: "var(--stressText)" }}>{m ? tr(m.id, m.name) : plugin.dir}</span>
                 <span className="dim small">{m?.version}</span>
             </div>
             <div className="pluginHead">
@@ -41,14 +112,14 @@ function PluginPage({ plugin, onBack }: { plugin: PluginRecord, onBack: () => vo
                     {plugin.iconUrl ? <img src={plugin.iconUrl} draggable={false} style={{ width: 48, height: 48 }} /> : <Icons.plugin size={32} />}
                 </div>
                 <div className="pluginMeta">
-                    {m?.description && <div style={{ marginBottom: 4 }}>{m.description}</div>}
+                    {m?.description && <div style={{ marginBottom: 4 }}>{tr(m.id, m.description)}</div>}
                     {authors.length > 0 && row(authors.length > 1 ? "Authors" : "Author", authors.map((a, i) => (
                         <span key={i} data-plugin-author>{i > 0 && ", "}{a.url ? <Link url={a.url}>{a.name}</Link> : a.name}</span>
                     )))}
                     {m?.license && row("License", m.license)}
                     {links.length > 0 && row("Links", links.map(([label, url], i) => <span key={label}>{i > 0 && " · "}<Link url={url}>{label}</Link></span>))}
                     {row("ID", <span style={{ userSelect: "text" }}>{m?.id ?? plugin.dir}</span>)}
-                    {m && m.permissions.length > 0 && row("Permissions", m.permissions.join(", "))}
+                    {m && row("Permissions", <PermissionList list={m.permissions} />)}
                     {plugin.errors.map((e, i) => <div key={i} className="small dangerText pluginError">{e}</div>)}
                 </div>
             </div>
@@ -61,8 +132,17 @@ function reload() {
     location.reload();
 }
 
+async function pickAndInstall() {
+    const path = await invoke<string | null>("pick_file", { filters: [{ name: "VMRM Plugin", extensions: ["vmrmplugin", "zip"] }] });
+    if (!path) return;
+    if (!(await confirmInstall(path))) return;
+    await installPlugin(path);
+    reload();
+}
+
 function PluginElement({ plugin, onOpen }: { plugin: PluginRecord, onOpen: () => void }) {
     const s = useStore(settings);
+    const tr = useTr();
     const [armed, setArmed] = useState(false);
     const m = plugin.manifest;
     const enabled = !s.disabledPlugins.includes(plugin.key);
@@ -95,7 +175,7 @@ function PluginElement({ plugin, onOpen }: { plugin: PluginRecord, onOpen: () =>
                 {plugin.iconUrl ? <img src={plugin.iconUrl} draggable={false} /> : <Icons.plugin size={22} />}
             </div>
             <div className="pluginMain">
-                <div>{m?.name ?? plugin.dir} <span className="dim small">{m?.version}</span></div>
+                <div>{m ? tr(m.id, m.name) : plugin.dir} <span className="dim small">{m?.version}</span></div>
                 <div className="dim small">{[authorsOf(plugin).map(a => a.name).join(", "), m?.id ?? plugin.dir].filter(Boolean).join(" · ")}</div>
                 {plugin.errors.map((e, i) => <div key={i} className="small dangerText pluginError">{e}</div>)}
             </div>
@@ -118,6 +198,12 @@ export default function Plugins() {
     const list = useStore(plugins);
     const [hover, setHover] = useState(false);
     const [openKey, setOpenKey] = useState<string | null>(null);
+    const [ask, setAsk] = useState<Ask | null>(null);
+
+    useEffect(() => {
+        askInstall = setAsk;
+        return () => { askInstall = null; };
+    }, []);
 
     useEffect(() => {
         const off = getCurrentWebview().onDragDropEvent(async e => {
@@ -129,6 +215,7 @@ export default function Plugins() {
                 let installed = 0;
                 for (const path of p.paths) {
                     try {
+                        if (!(await confirmInstall(path))) continue;
                         await installPlugin(path);
                         installed++;
                     } catch (err) {
@@ -142,19 +229,22 @@ export default function Plugins() {
     }, []);
 
     const opened = list.find(p => p.key === openKey);
-    if (opened) return <PluginPage plugin={opened} onBack={() => setOpenKey(null)} />;
+    const dialog = ask && <InstallDialog ask={ask} done={ok => { setAsk(null); ask.resolve(ok); }} />;
+    if (opened) return <>{dialog}<PluginPage plugin={opened} onBack={() => setOpenKey(null)} /></>;
 
     return (
         <div className="page">
             <div className="pageBar">
                 <span className="dim">{list.length}</span>
                 <div className="barRight">
+                    <BarButton onClick={() => pickAndInstall().catch(e => showNotice(errorText(e)))} title="Install Plugin"><Icons.plus size={14} /></BarButton>
                     <BarButton onClick={reload} title="Reload"><Icons.reload size={14} /></BarButton>
                     <BarButton onClick={() => openPluginsDir().catch(e => showNotice(errorText(e)))} title="Open Folder"><Icons.folderOpen size={14} /></BarButton>
                 </div>
             </div>
             {list.map(p => <PluginElement key={p.key} plugin={p} onOpen={() => setOpenKey(p.key)} />)}
             {hover && <div className="dropHint"><Icons.import size={28} /></div>}
+            {dialog}
         </div>
     );
 }

@@ -1,29 +1,79 @@
-import { useEffect, useRef, useState } from "react";
-import type { Shared } from "vmrm-sdk";
-import { IconButton } from "./icons";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import type { Shared, SurfaceLook } from "vmrm-sdk";
+import { Icon, IconButton } from "./icons";
 import {
     brushPreview, brushTitle, PICKER, settingFor, SHAPE_TOOLS, toolIcon, toolKeys, toolName,
-    useBrushes, usePaintOptions, usePalettes, useRadialPages
+    useBrushes, usePaintOptions, usePalettes, useRadialPages, useStored, type BrushInfo
 } from "./brushes";
 import { Radial, type RadialPage } from "./Radial";
 import { DEFAULT_COLOR, K } from "./texture";
 import { api } from "./runtime";
 import { registerExtraTools, toolHint, toolKeyId, type Screen } from "./keymap";
-import { cycle, KeyActions, type ActionMap } from "./actions";
+import { cycle, KeyActions, useDocFocus, type ActionMap } from "./actions";
 import { normalizeHex } from "./layers";
+import { L } from "./i18n";
 
 function useKeysVersion() {
     const [, setV] = useState(0);
     useEffect(() => api().keys.subscribe(() => setV(v => v + 1)), []);
 }
 
-const toolTitle = (screen: Screen, k: string) => toolName(k) + (toolHint(screen, k) ? ` (${toolHint(screen, k)})` : "");
+export const toolTitle = (screen: Screen, k: string) => L(toolName(k)) + (toolHint(screen, k) ? ` (${toolHint(screen, k)})` : "");
 
-function ToolGroup({ shared, screen, group, id }: { shared: Shared, screen: Screen, group: string[], id: string }) {
+export type ToolbarEdge = "left" | "right" | "top" | "bottom";
+
+export const EDGE_FLEX: Record<ToolbarEdge, CSSProperties["flexDirection"]> = { left: "row", right: "row-reverse", top: "column", bottom: "column-reverse" };
+
+const INNER_BORDER: Record<ToolbarEdge, keyof CSSProperties> = { left: "borderRight", right: "borderLeft", top: "borderBottom", bottom: "borderTop" };
+
+export function useToolbarEdge(shared: Shared) {
+    return useStored<ToolbarEdge>(shared, K.toolbarEdge, "toolbarEdge", "left");
+}
+
+export function useToolbarItems(shared: Shared) {
+    return useStored<string[]>(shared, K.toolbar, "toolbar", []);
+}
+
+export function defaultToolbar() {
+    return toolKeys().map(k => "tool:" + k);
+}
+
+export function toolbarEntries(stored: string[], brushes: BrushInfo[], hide: string[] = []) {
+    const tools = toolKeys();
+    return (stored.length ? stored : defaultToolbar()).filter(e => {
+        if (e.startsWith("tool:")) return tools.includes(e.slice(5)) && !hide.includes(e.slice(5));
+        if (e.startsWith("brush:")) return brushes.some(b => b.key === e.slice(6));
+        return false;
+    });
+}
+
+export function stripStyle(edge: ToolbarEdge): CSSProperties {
+    const horizontal = edge === "top" || edge === "bottom";
+    return {
+        display: "flex", flexDirection: horizontal ? "row" : "column", flexShrink: 0,
+        overflowY: horizontal ? "hidden" : "auto", overflowX: horizontal ? "auto" : "hidden",
+        backgroundColor: horizontal ? "var(--glass-sub)" : "var(--veil-sub)", [INNER_BORDER[edge]]: "1px solid var(--subBorder)"
+    };
+}
+
+export function useStripLook() {
+    return api().theme?.useLook("toolbar", { fill: "var(--subBackground)" }) ?? null;
+}
+
+export function stripProps(edge: ToolbarEdge, look: SurfaceLook | null): { className?: string, style: CSSProperties } {
+    const base = stripStyle(edge);
+    if (!look) return { style: base };
+    const { backgroundColor: _, ...rest } = base;
+    return { className: look.className, style: { ...rest, position: "relative", ...look.style } };
+}
+
+function ToolGroup({ shared, screen, group, id, edge }: { shared: Shared, screen: Screen, group: string[], id: string, edge: ToolbarEdge }) {
     const { tool, setTool } = useBrushes(shared);
     const [last, setLast] = shared.use<string>("img.group." + id, group[0]);
-    const [open, setOpen] = useState<{ x: number, y: number } | null>(null);
+    const [open, setOpen] = useState<CSSProperties | null>(null);
     const box = useRef<HTMLDivElement>(null);
+    const look = api().theme?.useLook("menu", { float: true, fill: "var(--subBackground)" }) ?? null;
     const active = group.includes(tool);
     const shown = active ? tool : group.includes(last) ? last : group[0];
     useEffect(() => { if (active && tool !== last) setLast(tool); }, [active, tool, last]);
@@ -35,42 +85,134 @@ function ToolGroup({ shared, screen, group, id }: { shared: Shared, screen: Scre
     }, [open]);
     function show() {
         const r = box.current!.getBoundingClientRect();
-        setOpen({ x: r.right, y: r.top });
+        setOpen(edge === "left" ? { left: r.right + 2, top: r.top }
+            : edge === "right" ? { right: window.innerWidth - r.left + 2, top: r.top }
+                : edge === "top" ? { left: r.left, top: r.bottom + 2, flexDirection: "column" }
+                    : { left: r.left, bottom: window.innerHeight - r.top + 2, flexDirection: "column" });
     }
     return (
         <div ref={box} data-tool-group={id} onContextMenu={e => { e.preventDefault(); show(); }} style={{ position: "relative", flexShrink: 0 }}>
             <IconButton svg={toolIcon(shown)} title={toolTitle(screen, shown)} on={active} data={"tool-" + shown} onClick={() => active ? (open ? setOpen(null) : show()) : setTool(shown)} />
             <span style={{ position: "absolute", right: 3, bottom: 3, width: 0, height: 0, borderLeft: "4px solid transparent", borderBottom: "4px solid var(--darkText)", pointerEvents: "none" }} />
-            {open && (
-                <div data-tool-menu={id} style={{
-                    position: "fixed", left: open.x + 2, top: open.y, zIndex: 50, display: "flex",
-                    backgroundColor: "var(--subBackground)", border: "1px solid var(--primaryBorder)", boxShadow: "0 4px 12px rgba(0, 0, 0, .35)"
+            {open && createPortal(
+                <div data-tool-menu={id} className={look?.className} style={{
+                    position: "fixed", zIndex: 1000, display: "flex", ...open,
+                    border: "1px solid var(--primaryBorder)", boxShadow: "0 4px 12px rgba(0, 0, 0, .35)",
+                    ...(look ? look.style : { backgroundColor: "var(--subBackground)" })
                 }}>
+                    {look?.layers}
                     {group.map(k => (
                         <IconButton key={k} svg={toolIcon(k)} title={toolTitle(screen, k)} on={k === tool} data={"tool-" + k} onClick={() => { setTool(k); setOpen(null); }} />
                     ))}
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     );
 }
 
-export function ToolStrip({ shared, hide = [], screen }: { shared: Shared, hide?: string[], screen: Screen }) {
-    const { tool, setTool } = useBrushes(shared);
-    useKeysVersion();
-    const keys = toolKeys().filter(k => !hide.includes(k));
-    const shapes = keys.filter(k => SHAPE_TOOLS.includes(k));
+const EDGE_BAND = 32;
+
+function edgeAt(r: DOMRect, x: number, y: number): ToolbarEdge {
+    const d: [ToolbarEdge, number][] = [["left", x - r.left], ["right", r.right - x], ["top", y - r.top], ["bottom", r.bottom - y]];
+    return d.reduce((a, b) => b[1] < a[1] ? b : a)[0];
+}
+
+function Grip({ edge, setEdge }: { edge: ToolbarEdge, setEdge: (e: ToolbarEdge) => void }) {
+    const horizontal = edge === "top" || edge === "bottom";
+    function start(e: React.PointerEvent<HTMLDivElement>) {
+        if (e.button !== 0) return;
+        const root = e.currentTarget.closest("[data-editor-root]") as HTMLElement | null;
+        if (!root) return;
+        e.preventDefault();
+        const ghost = document.createElement("div");
+        ghost.dataset.toolbarGhost = "";
+        Object.assign(ghost.style, { position: "fixed", zIndex: "100", pointerEvents: "none", backgroundColor: "var(--accent)", opacity: ".3", outline: "1px solid var(--accent)" });
+        document.body.appendChild(ghost);
+        document.body.style.cursor = "grabbing";
+        let pick = edge;
+        const place = (m: { clientX: number, clientY: number }) => {
+            const r = root.getBoundingClientRect();
+            pick = edgeAt(r, m.clientX, m.clientY);
+            const band = Math.min(EDGE_BAND, r.width / 3, r.height / 3);
+            const rect = pick === "left" ? [r.left, r.top, band, r.height]
+                : pick === "right" ? [r.right - band, r.top, band, r.height]
+                    : pick === "top" ? [r.left, r.top, r.width, band]
+                        : [r.left, r.bottom - band, r.width, band];
+            Object.assign(ghost.style, { left: rect[0] + "px", top: rect[1] + "px", width: rect[2] + "px", height: rect[3] + "px" });
+        };
+        place(e);
+        const move = (m: PointerEvent) => place(m);
+        const up = () => {
+            window.removeEventListener("pointermove", move);
+            window.removeEventListener("pointerup", up);
+            ghost.remove();
+            document.body.style.cursor = "";
+            if (pick !== edge) setEdge(pick);
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
+    }
     return (
-        <div data-tools style={{
-            display: "flex", flexDirection: "column", flexShrink: 0, overflowY: "auto", overflowX: "hidden",
-            backgroundColor: "var(--subBackground)", borderRight: "1px solid var(--subBorder)"
-        }}>
-            {keys.map(k => shapes.length > 1 && shapes.includes(k)
-                ? k === shapes[0] && <ToolGroup key="shapes" id="shapes" shared={shared} screen={screen} group={shapes} />
-                : <IconButton key={k} svg={toolIcon(k)} title={toolTitle(screen, k)} on={k === tool} data={"tool-" + k} onClick={() => setTool(k)} />
-            )}
+        <div title={L("Move Toolbar")} data-action="toolbar-grip" onPointerDown={start}
+            style={{ width: horizontal ? 16 : 28, height: horizontal ? 28 : 16, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", cursor: "grab" }}>
+            <span style={{ display: "flex", transform: horizontal ? "none" : "rotate(90deg)" }}>
+                <Icon name="grip" size={10} color="var(--darkText)" />
+            </span>
         </div>
     );
+}
+
+export function ToolStrip({ shared, hide = [], screen, extra, idle, onTool, beside }: { shared: Shared, hide?: string[], screen: Screen, extra?: ReactNode, idle?: boolean, onTool?: () => void, beside?: ReactNode }) {
+    const { tool, setTool, brushes, brush, setBrushKey, settings } = useBrushes(shared);
+    useKeysVersion();
+    const [edge, setEdge] = useToolbarEdge(shared);
+    const [stored] = useToolbarItems(shared);
+    const horizontal = edge === "top" || edge === "bottom";
+    const look = useStripLook();
+    const entries = toolbarEntries(stored, brushes, hide);
+    const isShape = (e: string) => e.startsWith("tool:") && SHAPE_TOOLS.includes(e.slice(5));
+    const nodes: ReactNode[] = [];
+    let groups = 0;
+    for (let i = 0; i < entries.length;) {
+        const e = entries[i];
+        if (isShape(e)) {
+            let j = i;
+            while (j < entries.length && isShape(entries[j])) j++;
+            if (j - i > 1) {
+                const id = groups++ ? "shapes-" + groups : "shapes";
+                nodes.push(<ToolGroup key={"group-" + i} id={id} shared={shared} screen={screen} group={entries.slice(i, j).map(x => x.slice(5))} edge={edge} />);
+                i = j;
+                continue;
+            }
+        }
+        if (e.startsWith("tool:")) {
+            const k = e.slice(5);
+            nodes.push(<IconButton key={e + i} svg={toolIcon(k)} title={toolTitle(screen, k)} on={k === tool && !idle} data={"tool-" + k} onClick={() => { setTool(k); onTool?.(); }} />);
+        } else {
+            const b = brushes.find(x => x.key === e.slice(6))!;
+            nodes.push(<IconButton key={e + i} svg={brushPreview(b)} title={brushTitle(b, settingFor(b, settings, b.key))} on={b.key === brush.key && !idle} data={"toolbar-brush-" + b.key} onClick={() => { setBrushKey(b.key); onTool?.(); }} />);
+        }
+        i++;
+    }
+    const strip = (
+        <div data-tools data-edge={edge} {...stripProps(edge, look)}>
+            {look?.layers}
+            <Grip edge={edge} setEdge={setEdge} />
+            {nodes}
+            {extra && <div style={{ display: "flex", flexDirection: horizontal ? "row" : "column", [horizontal ? "borderLeft" : "borderTop"]: "1px solid var(--subBorder)" }}>{extra}</div>}
+        </div>
+    );
+    if (!beside) return strip;
+    return <div data-tool-wrap style={{ display: "flex", flexDirection: EDGE_FLEX[edge], flexShrink: 0 }}>{strip}{beside}</div>;
+}
+
+type KeyRoute = { tools: string[], get: () => string, set: (tool: string) => void };
+
+let keyRoute: KeyRoute | null = null;
+
+export function setKeyRoute(route: KeyRoute | null) {
+    keyRoute = route;
 }
 
 let holding = false;
@@ -82,6 +224,7 @@ export function toolHeld() {
 const LONE_CODE = /^(Control|Shift|Alt|Meta)(Left|Right)$/;
 
 export function useToolKeys(shared: Shared, screen: Screen, hide: string[] = []) {
+    const focused = useDocFocus();
     const { tool, setTool } = useBrushes(shared);
     const live = useRef({ tool, setTool });
     live.current = { tool, setTool };
@@ -102,12 +245,19 @@ export function useToolKeys(shared: Shared, screen: Screen, hide: string[] = [])
         }
         function down(e: KeyboardEvent) {
             if (hold.current?.lone && !LONE_CODE.test(e.code)) release();
+            if (!focused.current) return;
             const tag = (e.target as HTMLElement)?.tagName;
             if (e.repeat || e.defaultPrevented || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
             const hits = toolKeys().filter(t => !skip.includes(t))
                 .map(t => [t, api().keys.mode(toolKeyId(screen, t), e)] as const)
                 .filter(([, m]) => m);
             if (!hits.length) return;
+            const route = keyRoute;
+            if (route && hits.every(([t]) => route.tools.includes(t))) {
+                const list = hits.map(([t]) => t);
+                route.set(list[(list.indexOf(route.get()) + 1) % list.length]);
+                return;
+            }
             const { tool, setTool } = live.current;
             const held = hits.find(([, m]) => m === "hold");
             if (held) {
@@ -141,10 +291,10 @@ export function useToolKeys(shared: Shared, screen: Screen, hide: string[] = [])
     }, [screen, hidden]);
 }
 
-export function useBrushWheel(shared: Shared) {
+export function useBrushWheel(shared: Shared, shiftSize = true) {
     const { setting, updateSetting } = useBrushes(shared);
-    const live = useRef({ setting, updateSetting });
-    live.current = { setting, updateSetting };
+    const live = useRef({ setting, updateSetting, shiftSize });
+    live.current = { setting, updateSetting, shiftSize };
     const [hud, setHud] = useState<{ text: string, x: number, y: number } | null>(null);
     const timer = useRef<number | undefined>(undefined);
     const [el, setEl] = useState<HTMLElement | null>(null);
@@ -152,7 +302,8 @@ export function useBrushWheel(shared: Shared) {
     useEffect(() => {
         if (!el) return;
         function wheel(e: WheelEvent) {
-            if (!e.shiftKey && !e.ctrlKey) return;
+            if (!(e.shiftKey && live.current.shiftSize) && !e.ctrlKey) return;
+            if ((e.target as Element).closest?.("[data-float]")) return;
             e.preventDefault();
             e.stopPropagation();
             const d = (e.deltaY || e.deltaX) < 0 ? 1 : -1;
@@ -203,7 +354,7 @@ export function ToolRadial({ shared, x, y, mode, onClose, hide = [] }: { shared:
                 if (item.startsWith("tool:")) {
                     const key = item.slice(5);
                     if (!toolKeys().includes(key) || hide.includes(key)) return [];
-                    return [{ id: item, title: toolName(key), icon: toolIcon(key), on: key === tool }];
+                    return [{ id: item, title: L(toolName(key)), icon: toolIcon(key), on: key === tool }];
                 }
                 const b = brushes.find(x => "brush:" + x.key === item);
                 if (!b) return [];
@@ -212,7 +363,7 @@ export function ToolRadial({ shared, x, y, mode, onClose, hide = [] }: { shared:
         })).filter(p => p.items.length)
         : mode === "colors"
             ? palettes.map(g => ({ name: g.name, items: g.colors.map((c, i) => ({ id: i + ":" + c, title: c, color: c, on: c === color })) }))
-            : [{ name: "Recent", items: recent.map((c, i) => ({ id: i + ":" + c, title: c, color: c, on: c === color })) }];
+            : [{ name: L("Recent"), items: recent.map((c, i) => ({ id: i + ":" + c, title: c, color: c, on: c === color })) }];
     const colorPage = Math.max(0, palettes.findIndex(g => g.id === paletteId));
 
     return (

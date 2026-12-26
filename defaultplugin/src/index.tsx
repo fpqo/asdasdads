@@ -1,20 +1,23 @@
 import { registerKeymap } from "./keymap";
+import { installKeyTips } from "./keyTips";
 import { svgs } from "./icons";
 import { definePlugin } from "vmrm-sdk";
-import { addModels, addPackCommands, addTextures, bedrockPack, forgeModPack, resourcePack, textureProject } from "./pack";
+import { addModelExtra, addModels, addPackCommands, addTextures, bedrockPack, forgeModPack, resourcePack, textureProject, typeSvgs } from "./pack";
 import { bedrockIcon, craftIcon, grassIcon } from "./packIcons";
 import { builtinBrushes, pixelTools } from "./brushes";
 import { brushPack } from "./brushProject";
 import { artCollection, singleImage } from "./imageProjects";
+import { minecraftSkin, singleModel } from "./modelProjects";
 import { assetSources } from "./assetSources";
 import { forgetProject, preloadRecentColors, readChecker, runtime } from "./runtime";
 
 export default definePlugin({
     registerEvents(eventBus, api) {
         runtime.api = api;
-        api.icons.register(svgs);
+        api.icons.register({ ...svgs, ...typeSvgs });
         registerKeymap();
-        api.exports.provide("pack", { textureProject, addPackCommands, addModels, addTextures });
+        installKeyTips();
+        api.exports.provide("pack", { textureProject, addPackCommands, addModels, addTextures, addModelExtra });
         eventBus.on("addAssets", ({ context }) => {
             for (const a of assetSources) context.register(a);
         });
@@ -171,6 +174,8 @@ export default definePlugin({
             context.register(be ? { ...bedrockPack, icon: be } : bedrockPack);
             context.register(singleImage());
             context.register(artCollection());
+            context.register(singleModel());
+            context.register(minecraftSkin());
             context.register(brushPack);
         });
         eventBus.on("addPixelTools", ({ context }) => {

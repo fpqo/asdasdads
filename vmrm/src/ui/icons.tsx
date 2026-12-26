@@ -34,7 +34,13 @@ import CopyRaw from "@fortawesome/fontawesome-free/svgs/solid/copy.svg?raw";
 import Pen from "@fortawesome/fontawesome-free/svgs/solid/pen.svg?react";
 import FileExport from "@fortawesome/fontawesome-free/svgs/solid/file-export.svg?react";
 import FileExportRaw from "@fortawesome/fontawesome-free/svgs/solid/file-export.svg?raw";
+import SortDown from "@fortawesome/fontawesome-free/svgs/solid/arrow-down-wide-short.svg?react";
+import SortDownRaw from "@fortawesome/fontawesome-free/svgs/solid/arrow-down-wide-short.svg?raw";
+import SortUp from "@fortawesome/fontawesome-free/svgs/solid/arrow-up-wide-short.svg?react";
+import SortUpRaw from "@fortawesome/fontawesome-free/svgs/solid/arrow-up-wide-short.svg?raw";
 import PenRaw from "@fortawesome/fontawesome-free/svgs/solid/pen.svg?raw";
+import FloppyDisk from "@fortawesome/fontawesome-free/svgs/solid/floppy-disk.svg?react";
+import FloppyDiskRaw from "@fortawesome/fontawesome-free/svgs/solid/floppy-disk.svg?raw";
 
 import PlusRaw from "@fortawesome/fontawesome-free/svgs/solid/plus.svg?raw";
 import FolderOpenRaw from "@fortawesome/fontawesome-free/svgs/solid/folder-open.svg?raw";
@@ -55,6 +61,26 @@ import XmarkRaw from "@fortawesome/fontawesome-free/svgs/solid/xmark.svg?raw";
 import FileRaw from "@fortawesome/fontawesome-free/svgs/solid/file.svg?raw";
 import FolderClosedRaw from "@fortawesome/fontawesome-free/svgs/solid/folder-closed.svg?raw";
 import PopOutRaw from "@fortawesome/fontawesome-free/svgs/solid/up-right-from-square.svg?raw";
+import Ellipsis from "@fortawesome/fontawesome-free/svgs/solid/ellipsis.svg?react";
+import EllipsisRaw from "@fortawesome/fontawesome-free/svgs/solid/ellipsis.svg?raw";
+import TableColumns from "@fortawesome/fontawesome-free/svgs/solid/table-columns.svg?react";
+import TableColumnsRaw from "@fortawesome/fontawesome-free/svgs/solid/table-columns.svg?raw";
+import ImageIcon from "@fortawesome/fontawesome-free/svgs/solid/image.svg?react";
+import ImageIconRaw from "@fortawesome/fontawesome-free/svgs/solid/image.svg?raw";
+import ArrowUp from "@fortawesome/fontawesome-free/svgs/solid/arrow-up.svg?react";
+import ArrowUpRaw from "@fortawesome/fontawesome-free/svgs/solid/arrow-up.svg?raw";
+import ArrowDown from "@fortawesome/fontawesome-free/svgs/solid/arrow-down.svg?react";
+import ArrowDownRaw from "@fortawesome/fontawesome-free/svgs/solid/arrow-down.svg?raw";
+import EyeSlash from "@fortawesome/fontawesome-free/svgs/solid/eye-slash.svg?react";
+import EyeSlashRaw from "@fortawesome/fontawesome-free/svgs/solid/eye-slash.svg?raw";
+import FontIcon from "@fortawesome/fontawesome-free/svgs/solid/font.svg?react";
+import FontIconRaw from "@fortawesome/fontawesome-free/svgs/solid/font.svg?raw";
+import CodeIcon from "@fortawesome/fontawesome-free/svgs/solid/code.svg?react";
+import CodeIconRaw from "@fortawesome/fontawesome-free/svgs/solid/code.svg?raw";
+import FillDrip from "@fortawesome/fontawesome-free/svgs/solid/fill-drip.svg?react";
+import FillDripRaw from "@fortawesome/fontawesome-free/svgs/solid/fill-drip.svg?raw";
+import Thumbtack from "@fortawesome/fontawesome-free/svgs/solid/thumbtack.svg?react";
+import ThumbtackRaw from "@fortawesome/fontawesome-free/svgs/solid/thumbtack.svg?raw";
 import { useStore } from "../system/store";
 import { iconOverrides, overrideSize } from "../system/icons";
 
@@ -97,6 +123,19 @@ export const Icons = {
     update: make(CircleArrowDown, "update"),
     pen: make(Pen, "pen"),
     export: make(FileExport, "fileExport"),
+    save: make(FloppyDisk, "save"),
+    ellipsis: make(Ellipsis, "ellipsis"),
+    columns: make(TableColumns, "split"),
+    image: make(ImageIcon, "themeImage"),
+    up: make(ArrowUp, "moveUp"),
+    down: make(ArrowDown, "moveDown"),
+    eyeSlash: make(EyeSlash, "eyeSlash"),
+    font: make(FontIcon, "font"),
+    code: make(CodeIcon, "code"),
+    fill: make(FillDrip, "fill"),
+    pin: make(Thumbtack, "pin"),
+    sortDown: make(SortDown, "sortDown"),
+    sortUp: make(SortUp, "sortUp"),
     fontAwesome: make(FontAwesome)
 };
 
@@ -127,5 +166,18 @@ export const hostIconSvgs: Record<string, string> = {
     keyHold: HandFistRaw,
     update: CircleArrowDownRaw,
     pen: PenRaw,
-    fileExport: FileExportRaw
+    fileExport: FileExportRaw,
+    save: FloppyDiskRaw,
+    ellipsis: EllipsisRaw,
+    split: TableColumnsRaw,
+    sortDown: SortDownRaw,
+    sortUp: SortUpRaw,
+    themeImage: ImageIconRaw,
+    moveUp: ArrowUpRaw,
+    moveDown: ArrowDownRaw,
+    eyeSlash: EyeSlashRaw,
+    font: FontIconRaw,
+    code: CodeIconRaw,
+    fill: FillDripRaw,
+    pin: ThumbtackRaw
 };

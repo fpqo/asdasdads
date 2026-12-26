@@ -1,8 +1,9 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { iconOverride, iconOverrides, iconRegistry, iconsChanged, registerIcons } from "../icons";
+import { defaultSplash, defaultSplashLayers, SPLASH } from "../splash";
 import { appDataDir, join } from "@tauri-apps/api/path";
 import { exists, mkdir, readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
-import type { AssetSource, BrushDef, BrushMask, EventBus, Events, Manifest, NewItem, PixelTool, PluginAiTool, PluginApi, ProjectType, RegisterContext, Theme, VMRMPlugin } from "vmrm-sdk";
+import type { AssetSource, BrushDef, BrushMask, EventBus, Events, GradleEvent, Manifest, NewItem, PanelEffect, PixelTool, PluginAiTool, PluginApi, ProjectType, RegisterContext, Theme, VMRMPlugin } from "vmrm-sdk";
 import { actionKeys, eventMode, handleKey, matches, registerKeyActions, subscribeKeys } from "../keys";
 import { EVENT_PERMISSIONS, validateManifest } from "vmrm-sdk/shared";
 import { createStore, errorText, showNotice } from "../store";
@@ -12,7 +13,11 @@ import builtinManifest from "../../../../defaultplugin/dist/manifest.json?raw";
 import builtinMain from "../../../../defaultplugin/dist/main.js?raw";
 import builtinIcon from "../../../../defaultplugin/dist/vmrm.png";
 import builtinPage from "../../../../defaultplugin/dist/page.md?raw";
+import { currentLang, parseLocale, setLocales, subscribeLang, translate, useTr } from "../i18n";
+
+const builtinLocales = import.meta.glob("../../../../defaultplugin/dist/locales/*.json", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 import "./host";
+import { useSurfaceLook } from "../../workspace/Docks";
 
 export type PluginRecord = {
     key: string,
@@ -35,6 +40,7 @@ export const brushes = createStore<Owned<BrushDef>[]>([]);
 export const newItems = createStore<Owned<NewItem>[]>([]);
 export const pluginAiTools = createStore<Owned<PluginAiTool & { id: string }>[]>([]);
 export const assetSources = createStore<Owned<AssetSource>[]>([]);
+export const panelEffects = createStore<Owned<PanelEffect>[]>([]);
 
 type Handler = [string, (event: never) => void | Promise<void>];
 const handlers: Record<string, Handler[]> = {};
@@ -54,7 +60,7 @@ export async function emit<K extends keyof Events>(name: K, event: Events[K]) {
     }
 }
 
-async function emitRegistry<K extends "addThemes" | "addProjectTypes" | "addPixelTools" | "addBrushes" | "addNewItems" | "addAiTools" | "addAssets", T extends { id: string }>(
+async function emitRegistry<K extends "addThemes" | "addProjectTypes" | "addPixelTools" | "addBrushes" | "addNewItems" | "addAiTools" | "addAssets" | "addPanelEffects", T extends { id: string }>(
     name: K, check: (item: T) => string | null, add: (item: Owned<T>) => void, taken: Set<string>
 ) {
     for (const [key, callback] of handlers[name] ?? []) {
@@ -97,6 +103,8 @@ function checkProjectType(t: ProjectType) {
     if (typeof t.Document !== "function" && (typeof t.Document !== "object" || t.Document === null)) return "project type Document is required";
     if (t.commands !== undefined && !Array.isArray(t.commands)) return "project type commands must be an array";
     if (t.panels !== undefined && (!Array.isArray(t.panels) || t.panels.some(p => !p || typeof p.id !== "string" || !["left", "right", "bottom"].includes(p.dock) || !p.Component))) return "project type panels are invalid";
+    if (t.surfaces !== undefined && (!Array.isArray(t.surfaces) || t.surfaces.some(s => !s || typeof s.id !== "string" || !/^[\w.:-]{1,80}$/.test(s.id) || typeof s.title !== "string" || (s.shape !== undefined && s.shape !== "strip" && s.shape !== "round")))) return "project type surfaces are invalid";
+    if (t.panes !== undefined && (!Array.isArray(t.panes) || t.panes.some(p => !p || typeof p.id !== "string" || typeof p.icon !== "string" || !p.Component))) return "project type panes are invalid";
     return null;
 }
 
@@ -105,6 +113,17 @@ function checkAiTool(t: PluginAiTool) {
     if (typeof t.description !== "string" || !t.description) return "ai tool description is required";
     if (typeof t.run !== "function") return "ai tool run() is required";
     if (t.projectTypes !== undefined && (!Array.isArray(t.projectTypes) || t.projectTypes.some(x => typeof x !== "string"))) return "ai tool projectTypes must be a string array";
+    return null;
+}
+
+function checkPanelEffect(e: PanelEffect) {
+    if (typeof e.name !== "string" || !e.name) return "panel effect name is required";
+    if (e.title !== undefined && typeof e.title !== "string") return "panel effect title must be a string";
+    if (e.backdrop !== undefined && (typeof e.backdrop !== "string" || !e.backdrop.trim() || e.backdrop.length > 2000 || /[;{}<>\\]/.test(e.backdrop))) return "panel effect backdrop must be a backdrop-filter value";
+    if (e.mount !== undefined && typeof e.mount !== "function") return "panel effect mount must be a function";
+    if (e.backdrop === undefined && e.mount === undefined) return "panel effect needs backdrop or mount";
+    if (e.shine !== undefined && (typeof e.shine !== "string" || !/^[\w -]{1,200}$/.test(e.shine))) return "panel effect shine must be class names";
+    if (e.round !== undefined && (typeof e.round !== "string" || !e.round.trim() || e.round.length > 2000 || /[;{}<>\\]/.test(e.round))) return "panel effect round must be a backdrop-filter value";
     return null;
 }
 
@@ -144,6 +163,43 @@ function checkBrush(b: BrushDef) {
     if (b.shape !== undefined && b.shape !== "square" && b.shape !== "circle" && badMask(b.shape)) return "brush shape is invalid";
     if (badMask(b.pattern)) return "brush pattern is invalid";
     return null;
+}
+
+function makeGradle(manifest: Manifest): PluginApi["gradle"] {
+    function guard() {
+        if (!manifest.permissions.includes("runGradle")) throw new Error(`gradle needs permission "runGradle"`);
+    }
+    return {
+        async run(folder, tasks, onEvent, options) {
+            guard();
+            let finish: (code: number | null) => void = () => { };
+            const done = new Promise<number | null>(r => { finish = r; });
+            const channel = new Channel<GradleEvent>();
+            channel.onmessage = e => {
+                try {
+                    onEvent(e);
+                } catch (err) {
+                    console.error(err);
+                }
+                if (e.kind === "exit") finish(e.code);
+            };
+            const start = await invoke<{ id: number, root: string, args: string[], java: string | null }>("gradle_run", { root: folder, tasks: tasks.map(String), java: options?.java || null, onEvent: channel });
+            return { ...start, done, stop: () => invoke<boolean>("gradle_stop", { id: start.id }) };
+        },
+        async javas() {
+            guard();
+            return invoke("gradle_javas");
+        }
+    };
+}
+
+function makeBuild(manifest: Manifest): PluginApi["build"] {
+    return {
+        async installer(folder) {
+            if (!manifest.permissions.includes("buildVmrm")) throw new Error(`build needs permission "buildVmrm"`);
+            return invoke<string>("vmrm_build", { root: folder });
+        }
+    };
 }
 
 function makeFiles(manifest: Manifest): PluginApi["files"] {
@@ -229,6 +285,23 @@ function makeFiles(manifest: Manifest): PluginApi["files"] {
             } catch {
                 return null;
             }
+        },
+        async writePicked(path, data, options) {
+            guard();
+            const backup = await invoke<string | null>("write_picked", packBody({ path, backup: !!options?.backup }, [data]));
+            return { backup };
+        },
+        async rememberPicked(path) {
+            guard();
+            await invoke("remember_file", { path });
+        },
+        async clipboardFiles(extensions) {
+            guard();
+            return invoke<string[]>("clipboard_files", { extensions });
+        },
+        async pickedExists(paths) {
+            guard();
+            return invoke<boolean[]>("picked_exists", { paths });
         }
     };
 }
@@ -254,6 +327,10 @@ function makeMinecraft(manifest: Manifest): PluginApi["minecraft"] {
             guard();
             return new Uint8Array(await invoke<ArrayBuffer>("jar_read", { jar, path }));
         },
+        async model(jar, id) {
+            guard();
+            return invoke<string | null>("jar_model", { jar, id });
+        },
         async packIcon(jar) {
             guard();
             const r = await invoke<ArrayBuffer>("jar_pack_icon", { jar });
@@ -274,6 +351,10 @@ function makeMinecraft(manifest: Manifest): PluginApi["minecraft"] {
         async bedrockDevPack(name, reset = false) {
             guard();
             return invoke<string>("bedrock_dev_pack", { name, reset });
+        },
+        async javaDevPack(name, reset = false, root) {
+            guard();
+            return invoke<string>("java_dev_pack", { name, reset, root: root ?? null });
         },
         async particles(jar) {
             guard();
@@ -332,6 +413,15 @@ function makeApi(manifest: Manifest): PluginApi {
     }
     return {
         manifest: structuredClone(manifest),
+        i18n: {
+            lang: currentLang,
+            t: (text, vars) => translate(manifest.id, text, vars),
+            useT: () => {
+                useTr();
+                return (text, vars) => translate(manifest.id, text, vars);
+            },
+            subscribe: subscribeLang
+        },
         storage: {
             async get<T>(key: string, fallback?: T) {
                 guard();
@@ -356,9 +446,10 @@ function makeApi(manifest: Manifest): PluginApi {
             list: () => iconRegistry.get().map(it => ({ ...it, overridden: !!iconOverrides.get()[it.name] })),
             read: async name => {
                 const o = iconOverrides.get()[name];
-                if (!o) return null;
+                if (!o) return name === SPLASH ? defaultSplash() : null;
                 return new Uint8Array(await (await fetch(o.url)).arrayBuffer());
             },
+            layers: async name => name === SPLASH ? defaultSplashLayers() : null,
             write: async (name, png) => {
                 if (!manifest.permissions.includes("customizeUi")) throw new Error(`icons.write needs permission "customizeUi"`);
                 await invoke("icon_write", { name, data: Array.from(png) });
@@ -389,6 +480,9 @@ function makeApi(manifest: Manifest): PluginApi {
         files: makeFiles(manifest),
         minecraft: makeMinecraft(manifest),
         modrinth: makeModrinth(manifest),
+        gradle: makeGradle(manifest),
+        build: makeBuild(manifest),
+        theme: { useLook: (id, options) => useSurfaceLook(String(id), options) },
         pixelTools: () => pixelTools.get().map(t => ({ ...t })),
         brushes: () => brushes.get().map(b => ({ ...b })),
         newItems: () => newItems.get().map(n => ({ ...n })),
@@ -434,8 +528,30 @@ type PluginFiles = {
     manifest: string | null,
     main: string | null,
     icon: number[] | null,
-    page: string | null
+    page: string | null,
+    locales?: Record<string, string>
 };
+
+function loadLocales(record: PluginRecord, texts: Record<string, string>, problems: [string, string][]) {
+    const dicts: Record<string, Record<string, string>> = {};
+    for (const [lang, text] of Object.entries(texts)) {
+        const { dict, error } = parseLocale(text);
+        if (dict) dicts[lang] = dict;
+        else problems.push([record.key, "locale " + lang + ": " + error]);
+    }
+    for (const lang of Object.keys(record.manifest?.locales ?? {})) if (!(lang in texts)) problems.push([record.key, "locale " + lang + " could not be read"]);
+    if (record.manifest) setLocales(record.manifest.id, dicts);
+}
+
+function builtinLocaleTexts(manifest?: Manifest) {
+    const out: Record<string, string> = {};
+    for (const [lang, rel] of Object.entries(manifest?.locales ?? {})) {
+        const name = rel.replace(/\\/g, "/").split("/").pop();
+        const hit = Object.entries(builtinLocales).find(([path]) => path.endsWith("/locales/" + name));
+        if (hit) out[lang] = hit[1];
+    }
+    return out;
+}
 
 function iconUrl(bytes: number[] | null, name?: string) {
     if (!bytes || !name) return undefined;
@@ -460,6 +576,7 @@ export async function loadPlugins() {
     const disabled = new Set(settings.get().disabledPlugins);
     const jobs: [PluginRecord, string | null][] = [];
     const seen = new Set<string>();
+    const problems: [string, string][] = [];
 
     const builtin = parseManifest(builtinManifest);
     const builtinRecord: PluginRecord = {
@@ -472,6 +589,7 @@ export async function loadPlugins() {
         errors: builtin.errors
     };
     seen.add(builtinRecord.key);
+    loadLocales(builtinRecord, builtinLocaleTexts(builtin.manifest), problems);
     jobs.push([builtinRecord, builtinMain]);
 
     let files: PluginFiles[] = [];
@@ -491,7 +609,7 @@ export async function loadPlugins() {
         }
         if (manifest && !errors.length && f.main == null) errors.push(`main file "${manifest.main}" not found`);
         seen.add(key);
-        jobs.push([{
+        const record: PluginRecord = {
             key,
             dir: f.dir,
             builtin: false,
@@ -500,10 +618,13 @@ export async function loadPlugins() {
             page: manifest?.page ? f.page ?? undefined : undefined,
             enabled: !disabled.has(key),
             errors
-        }, f.main]);
+        };
+        if (manifest && key === manifest.id) loadLocales(record, f.locales ?? {}, problems);
+        jobs.push([record, f.main]);
     }
 
     plugins.set(jobs.map(([r]) => r));
+    for (const [key, message] of problems) addError(key, message);
     if (scanError) addError(builtinRecord.key, "plugin folder could not be read: " + scanError);
 
     for (const [record, code] of jobs) {
@@ -527,6 +648,8 @@ export async function loadPlugins() {
     await emitRegistry<"addAiTools", PluginAiTool & { id: string }>("addAiTools", checkAiTool, t => aiList.push(t), taken);
     const assetList: Owned<AssetSource>[] = [];
     await emitRegistry<"addAssets", AssetSource>("addAssets", checkAsset, a => assetList.push(a), taken);
+    const effectList: Owned<PanelEffect>[] = [];
+    await emitRegistry<"addPanelEffects", PanelEffect>("addPanelEffects", checkPanelEffect, e => effectList.push(e), taken);
     themes.set(themeList);
     projectTypes.set(typeList);
     pixelTools.set(toolList);
@@ -534,6 +657,7 @@ export async function loadPlugins() {
     newItems.set(newList);
     pluginAiTools.set(aiList);
     assetSources.set(assetList);
+    panelEffects.set(effectList);
 }
 
 export async function installPlugin(path: string) {

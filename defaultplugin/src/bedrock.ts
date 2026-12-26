@@ -1,6 +1,7 @@
 import { api } from "./runtime";
 import type { Texture } from "./layers";
 import { applyPlan, pickVersion, type MigratePlan, type MigrateTarget } from "./migrate";
+import { L } from "./i18n";
 
 type OutFile = { path: string, data: Uint8Array | string };
 export type BedrockRelease = { tag: string, version: string };
@@ -71,7 +72,7 @@ export async function bedrockTextures(version: string): Promise<Map<string, stri
     const cached = await api().storage.get<Record<string, string>>(key);
     if (cached) return new Map(Object.entries(cached));
     const release = (await bedrockReleases()).find(r => r.version === version);
-    if (!release) throw new Error(`Bedrock ${version} was not found.`);
+    if (!release) throw new Error(L("Bedrock {version} was not found.", { version }));
     const tree = JSON.parse(await api().minecraft.bedrockSamples(`git/trees/${release.tag}?recursive=1`)) as { tree: { path: string, type: string, sha: string }[] };
     const out: Record<string, string> = {};
     for (const e of tree.tree) {
@@ -85,7 +86,7 @@ export async function bedrockTextures(version: string): Promise<Map<string, stri
 
 export async function bedrockTag(version: string) {
     const release = (await bedrockReleases()).find(r => r.version === version);
-    if (!release) throw new Error(`Bedrock ${version} was not found.`);
+    if (!release) throw new Error(L("Bedrock {version} was not found.", { version }));
     return release.tag;
 }
 

@@ -1,3 +1,4 @@
+import { L } from "./i18n";
 export type BlendMode = "normal" | "multiply" | "screen" | "overlay" | "add" | "darken" | "lighten";
 export type FilterType = "hsl" | "brightness" | "colorize" | "grayscale" | "invert" | "posterize" | "threshold" | "noise";
 
@@ -52,6 +53,8 @@ export type Texture = {
     base?: string,
     cut?: boolean,
     model?: string,
+    models?: string[],
+    group?: string,
     modelView?: boolean,
     iconOnly?: boolean,
     target?: string,
@@ -551,7 +554,7 @@ export function texturePng(t: Texture, frames: number[] = [t.frame]) {
     frames.forEach((f, i) => g?.putImageData(toImageData(compositeLayers(frameLayers(t, f), t.w, t.h), t.w, t.h), 0, t.h * i));
     return new Promise<Uint8Array>((resolve, reject) => {
         c.toBlob(async blob => {
-            if (!blob) return reject(new Error("png encode failed"));
+            if (!blob) return reject(new Error(L("png encode failed")));
             resolve(new Uint8Array(await blob.arrayBuffer()));
         }, "image/png");
     });

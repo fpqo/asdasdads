@@ -1,3 +1,4 @@
+import { L } from "./i18n";
 export type Node =
     | { t: "n", v: number }
     | { t: "v", name: string }
@@ -49,7 +50,7 @@ function lex(src: string): Tok[] {
             i++;
             continue;
         }
-        throw new Error(`Unexpected "${c}"`);
+        throw new Error(L("Unexpected \"{v}\"", { v: c }));
     }
     return out;
 }
@@ -60,7 +61,7 @@ export function parse(src: string): Node {
     const peek = () => toks[p];
     const isOp = (v: string) => peek()?.k === "op" && peek().v === v;
     const expect = (v: string) => {
-        if (!isOp(v)) throw new Error(`Expected "${v}"`);
+        if (!isOp(v)) throw new Error(L("Expected \"{v}\"", { v: v }));
         p++;
     };
     function ternary(): Node {
@@ -99,7 +100,7 @@ export function parse(src: string): Node {
     const or = level(and, ["||"]);
     function primary(): Node {
         const t = toks[p++];
-        if (!t) throw new Error("Unexpected end");
+        if (!t) throw new Error(L("Unexpected end"));
         if (t.k === "num") return { t: "n", v: t.v };
         if (t.k === "op" && t.v === "(") {
             const e = ternary();
@@ -111,7 +112,7 @@ export function parse(src: string): Node {
             if (m) {
                 const name = m[1];
                 if (name in CONSTS) return { t: "n", v: CONSTS[name] };
-                if (!(name in ARITY)) throw new Error(`Unknown function math.${name}`);
+                if (!(name in ARITY)) throw new Error(L("Unknown function math.{name}", { name }));
                 expect("(");
                 const args: Node[] = [];
                 if (!isOp(")")) {
@@ -119,18 +120,18 @@ export function parse(src: string): Node {
                     while (isOp(",")) { p++; args.push(ternary()); }
                 }
                 expect(")");
-                if (args.length !== ARITY[name]) throw new Error(`math.${name} takes ${ARITY[name]}`);
+                if (args.length !== ARITY[name]) throw new Error(L("math.{name} takes {n}", { name, n: ARITY[name] }));
                 return { t: "f", name, args };
             }
             const v = t.v.match(/^(?:v|variable)\.([a-z0-9_]+)$/);
             if (v) return { t: "v", name: v[1] };
-            throw new Error(`Unknown "${t.v}"`);
+            throw new Error(L("Unknown \"{v}\"", { v: t.v }));
         }
-        throw new Error(`Unexpected "${t.v}"`);
+        throw new Error(L("Unexpected \"{v}\"", { v: t.v }));
     }
-    if (!toks.length) throw new Error("Empty");
+    if (!toks.length) throw new Error(L("Empty"));
     const root = ternary();
-    if (p < toks.length) throw new Error(`Unexpected "${toks[p].v}"`);
+    if (p < toks.length) throw new Error(L("Unexpected \"{v}\"", { v: toks[p].v }));
     return root;
 }
 
@@ -234,8 +235,8 @@ export function constant(n: Node): number | null {
     return null;
 }
 
-export function emit(n: Node, lang: Lang, ref: (name: string) => string): string {
-    const go = (x: Node) => emit(x, lang, ref);
+export function emit(n: Node, lang: Lang, ref: (name: string) => string, rnd = "random.nextDouble()"): string {
+    const go = (x: Node) => emit(x, lang, ref, rnd);
     const k = lang === "kotlin";
     const num = (b: string) => k ? `(if (${b}) 1.0 else 0.0)` : `(${b} ? 1.0 : 0.0)`;
     function cond(x: Node): string {
@@ -264,10 +265,10 @@ export function emit(n: Node, lang: Lang, ref: (name: string) => string): string
                 case "round": return `Math.floor(${a[0]} + 0.5)`;
                 case "trunc": return `(Math.signum(${a[0]}) * Math.floor(Math.abs(${a[0]})))`;
                 case "clamp": return `Math.min(Math.max(${a[0]}, ${a[1]}), ${a[2]})`;
-                case "lerp": return `Mth.lerp(${a[2]}, ${a[0]}, ${a[1]})`;
+                case "lerp": return `lerp(${a[2]}, ${a[0]}, ${a[1]})`;
                 case "mod": return `(${a[0]} % ${a[1]})`;
-                case "random": return `Mth.lerp(random.nextDouble(), ${a[0]}, ${a[1]})`;
-                default: return `Math.floor(Mth.lerp(random.nextDouble(), ${a[0]}, ${a[1]} + 1.0))`;
+                case "random": return `lerp(${rnd}, ${a[0]}, ${a[1]})`;
+                default: return `Math.floor(lerp(${rnd}, ${a[0]}, ${a[1]} + 1.0))`;
             }
         }
     }
@@ -279,4 +280,74 @@ export function usesMth(n: Node): boolean {
     if (n.t === "b") return usesMth(n.a) || usesMth(n.b);
     if (n.t === "?") return usesMth(n.c) || usesMth(n.a) || usesMth(n.b);
     return false;
+}
+
+export type StampFn = (size: number, X: number, Y: number, random: () => number, out: Float64Array) => number;
+
+export function uses(n: Node, names: string[], fns: string[]): boolean {
+    if (n.t === "v") return names.includes(n.name);
+    if (n.t === "f") return fns.includes(n.name) || n.args.some(a => uses(a, names, fns));
+    if (n.t === "u") return uses(n.a, names, fns);
+    if (n.t === "b") return uses(n.a, names, fns) || uses(n.b, names, fns);
+    if (n.t === "?") return uses(n.c, names, fns) || uses(n.a, names, fns) || uses(n.b, names, fns);
+    return false;
+}
+
+export function compileStamp(n: Node, allowed: string[]): StampFn | null {
+    const nums: number[] = [];
+    const go = (x: Node): string => {
+        switch (x.t) {
+            case "n": nums.push(x.v); return `N[${nums.length - 1}]`;
+            case "v": return allowed.includes(x.name) && /^[a-z0-9_]+$/.test(x.name) ? `v_${x.name}` : "0";
+            case "u": return x.op === "-" ? `(-${go(x.a)})` : `(${go(x.a)} === 0 ? 1 : 0)`;
+            case "?": return `(${go(x.c)} !== 0 ? ${go(x.a)} : ${go(x.b)})`;
+            case "b": {
+                const a = go(x.a), b = go(x.b);
+                switch (x.op) {
+                    case "+": case "-": case "*": case "/": return `(${a} ${x.op} ${b})`;
+                    case "<": case "<=": case ">": case ">=": return `(${a} ${x.op} ${b} ? 1 : 0)`;
+                    case "==": return `(${a} === ${b} ? 1 : 0)`;
+                    case "!=": return `(${a} !== ${b} ? 1 : 0)`;
+                    case "&&": return `(${a} !== 0 && ${b} !== 0 ? 1 : 0)`;
+                    default: return `(${a} !== 0 || ${b} !== 0 ? 1 : 0)`;
+                }
+            }
+            case "f": {
+                const [a, b, d] = x.args.map(go);
+                switch (x.name) {
+                    case "sin": case "cos": return `M.${x.name}(${a} * RAD)`;
+                    case "asin": case "acos": case "atan": return `(M.${x.name}(${a}) / RAD)`;
+                    case "atan2": return `(M.atan2(${a}, ${b}) / RAD)`;
+                    case "abs": case "sqrt": case "exp": case "floor": case "ceil": case "trunc": return `M.${x.name}(${a})`;
+                    case "pow": case "min": case "max": return `M.${x.name}(${a}, ${b})`;
+                    case "ln": return `M.log(${a})`;
+                    case "round": return `M.floor(${a} + .5)`;
+                    case "clamp": return `M.min(M.max(${a}, ${b}), ${d})`;
+                    case "lerp": return `LERP(${a}, ${b}, ${d})`;
+                    case "mod": return `(${a} % ${b})`;
+                    case "random": return `RND(${a}, ${b})`;
+                    default: return `RNDI(${a}, ${b})`;
+                }
+            }
+        }
+    };
+    const body = `"use strict";
+return function (size, X, Y, random, out) {
+    const v_size = size, v_r = (size - 1) / 2, off = M.floor(v_r);
+    let n = 0;
+    for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
+        const v_x = i - off, v_y = j - off, v_px = X + v_x, v_py = Y + v_y, v_d = M.hypot(i - v_r, j - v_r), v_rand = random();
+        const k = ${go(n)};
+        if (k > 0 && FIN(k)) { out[n++] = v_x; out[n++] = v_y; out[n++] = M.min(1, k); }
+    }
+    return n / 3;
+};`;
+    const lerp = (x: number, y: number, t: number) => x + (y - x) * t;
+    const rnd = (x: number, y: number) => x + Math.random() * (y - x);
+    const rndi = (x: number, y: number) => Math.floor(x + Math.random() * (y + 1 - x));
+    try {
+        return new Function("M", "N", "RAD", "LERP", "RND", "RNDI", "FIN", body)(Math, nums, RAD, lerp, rnd, rndi, isFinite) as StampFn;
+    } catch {
+        return null;
+    }
 }

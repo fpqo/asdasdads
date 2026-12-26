@@ -10,6 +10,7 @@ import { commitPixels, layerTarget } from "./paint";
 import { Icon, IconButton, type IconName } from "./icons";
 import type { PackData } from "./pack";
 import { KeyActions, type ActionMap } from "./actions";
+import { L } from "./i18n";
 
 type Props = {
     projectId: string,
@@ -63,11 +64,11 @@ export function CarryBadge() {
         <div data-carry-badge onPointerDown={e => e.stopPropagation()} style={{ position: "absolute", left: 10, top: 6, zIndex: 5, display: "flex", gap: 4 }}>
             <KeyActions map={{ "sel.carryClear": () => setCarry({}) }} />
             {kinds.map(k => (
-                <div key={k} data-carry={k} title={k === "adjust" ? "Adjust" : "Mosaic & Noise"}
+                <div key={k} data-carry={k} title={k === "adjust" ? L("Adjust") : L("Mosaic & Noise")}
                     style={{ display: "flex", alignItems: "center", gap: 4, paddingLeft: 6, backgroundColor: "var(--subBackground)", border: "1px solid var(--subBorder)" }}>
                     <Icon name="thumbtack" size={10} color="var(--accent)" />
                     <Icon name={k === "adjust" ? "sliders" : "chessBoard"} size={11} color="var(--darkText)" />
-                    <IconButton name="xmark" title="Remove" data={"carry-remove-" + k} size={10} onClick={() => { const next = { ...carry }; delete next[k]; setCarry(next); }} />
+                    <IconButton name="xmark" title={L("Remove")} data={"carry-remove-" + k} size={10} onClick={() => { const next = { ...carry }; delete next[k]; setCarry(next); }} />
                 </div>
             ))}
         </div>
@@ -79,7 +80,7 @@ const NO_TEXTURE: Texturize = { source: "color", block: 1, noise: 0, hue: 0, see
 function Slider({ label, value, min, max, onChange, field }: { label: string, value: number, min: number, max: number, onChange: (v: number) => void, field: string }) {
     return (
         <div style={{ display: "flex", alignItems: "center", gap: 6, height: 22 }} title={label}>
-            <span className="dim" style={{ fontSize: 11, width: 62, flexShrink: 0 }}>{label}</span>
+            <span className="dim" style={{ fontSize: 11, width: 66, flexShrink: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
             <input type="range" min={min} max={max} value={value} data-field={field}
                 onChange={e => onChange(Number(e.target.value))}
                 onDoubleClick={() => onChange(min < 0 ? 0 : min)}
@@ -111,6 +112,7 @@ export function SelectionBar({ projectId, setData, tex, layer, mask, sel, color 
     const pixels = !mask && !!layer.px;
     const root = useRef<HTMLDivElement>(null);
     const [pos, setPos] = useState(lastPos);
+    const look = api().theme?.useLook("menu", { float: true, fill: "var(--subBackground)" }) ?? null;
 
     function place(next: typeof lastPos) {
         lastPos = next;
@@ -195,24 +197,24 @@ export function SelectionBar({ projectId, setData, tex, layer, mask, sel, color 
     }
 
     const top: Item[] = [
-        { icon: "xmark", title: "Deselect", data: "sel-none", run: () => { close(true); selectionStore.set(tex.id, null); } },
-        { icon: "plus", title: "Grow", data: "sel-grow", run: () => resizeSel(tex, sel, true), disabled: !!panel },
-        { icon: "minus", title: "Shrink", data: "sel-shrink", run: () => resizeSel(tex, sel, false), disabled: !!panel },
+        { icon: "xmark", title: L("Deselect"), data: "sel-none", run: () => { close(true); selectionStore.set(tex.id, null); } },
+        { icon: "plus", title: L("Grow"), data: "sel-grow", run: () => resizeSel(tex, sel, true), disabled: !!panel },
+        { icon: "minus", title: L("Shrink"), data: "sel-shrink", run: () => resizeSel(tex, sel, false), disabled: !!panel },
         "|",
-        { icon: "flipH", title: "Flip Horizontal", data: "sel-flip-h", run: () => transformSel(t, "flipH"), disabled: !!panel },
-        { icon: "flipV", title: "Flip Vertical", data: "sel-flip-v", run: () => transformSel(t, "flipV"), disabled: !!panel },
-        { icon: "redo", title: "Rotate 90°", data: "sel-rotate", run: () => transformSel(t, "rotate"), disabled: !!panel }
+        { icon: "flipH", title: L("Flip Horizontal"), data: "sel-flip-h", run: () => transformSel(t, "flipH"), disabled: !!panel },
+        { icon: "flipV", title: L("Flip Vertical"), data: "sel-flip-v", run: () => transformSel(t, "flipV"), disabled: !!panel },
+        { icon: "redo", title: L("Rotate 90°"), data: "sel-rotate", run: () => transformSel(t, "rotate"), disabled: !!panel }
     ];
     const bottom: Item[] = [
-        { icon: "fill", title: "Fill", data: "sel-fill", run: () => fillSel(t, v), disabled: !!panel },
-        { icon: "outline", title: "Outline", data: "sel-outline", run: () => outlineSel(t, v), disabled: !!panel },
-        { icon: "eraser", title: "Clear", data: "sel-clear", run: () => clearSel(t), disabled: !!panel },
+        { icon: "fill", title: L("Fill"), data: "sel-fill", run: () => fillSel(t, v), disabled: !!panel },
+        { icon: "outline", title: L("Outline"), data: "sel-outline", run: () => outlineSel(t, v), disabled: !!panel },
+        { icon: "eraser", title: L("Clear"), data: "sel-clear", run: () => clearSel(t), disabled: !!panel },
         "|",
-        { icon: "sliders", title: "Adjust", data: "sel-adjust", run: () => open("adjust"), disabled: !pixels, on: panel === "adjust" },
-        { icon: "chessBoard", title: "Mosaic & Noise", data: "sel-texture", run: () => open("texture"), disabled: !pixels, on: panel === "texture" },
+        { icon: "sliders", title: L("Adjust"), data: "sel-adjust", run: () => open("adjust"), disabled: !pixels, on: panel === "adjust" },
+        { icon: "chessBoard", title: L("Mosaic & Noise"), data: "sel-texture", run: () => open("texture"), disabled: !pixels, on: panel === "texture" },
         "|",
-        { icon: "addLayer", title: "To New Layer", data: "sel-layer", run: () => selToLayer(t), disabled: !layer.px || !!panel },
-        { icon: "mask", title: "To Mask", data: "sel-mask", run: () => selToMask(t), disabled: !!panel }
+        { icon: "addLayer", title: L("To New Layer"), data: "sel-layer", run: () => selToLayer(t), disabled: !layer.px || !!panel },
+        { icon: "mask", title: L("To Mask"), data: "sel-mask", run: () => selToMask(t), disabled: !!panel }
     ];
 
     const byData: Record<string, string> = {
@@ -236,46 +238,48 @@ export function SelectionBar({ projectId, setData, tex, layer, mask, sel, color 
     for (const it of [...top, ...bottom]) if (it !== "|" && byData[it.data]) selKeys[byData[it.data]] = { run: it.run, enabled: () => !it.disabled };
 
     return (
-        <div ref={root} data-selection-bar onPointerDown={e => e.stopPropagation()} style={{
+        <div ref={root} data-selection-bar className={look?.className} onPointerDown={e => e.stopPropagation()} style={{
             position: "absolute", zIndex: 5,
             ...(pos ? { left: pos.x, bottom: pos.bottom } : { left: "50%", bottom: 28, transform: "translateX(-50%)" }),
-            display: "flex", flexDirection: "column", backgroundColor: "var(--subBackground)", border: "1px solid var(--subBorder)"
+            display: "flex", flexDirection: "column", border: "1px solid var(--subBorder)",
+            ...(look ? look.style : { backgroundColor: "var(--subBackground)" })
         }}>
+            {look?.layers}
             <KeyActions map={selKeys} />
             {panel && (
                 <div data-sel-panel={panel} style={{ display: "flex", flexDirection: "column", gap: 2, padding: "6px 8px 4px", borderBottom: "1px solid var(--subBorder)", width: 236, boxSizing: "border-box" }}>
                     {panel === "adjust" ? (
                         <>
-                            <Slider label="Hue" field="adj-hue" value={adjust.hue} min={-180} max={180} onChange={hue => setA({ hue })} />
-                            <Slider label="Saturation" field="adj-sat" value={adjust.sat} min={-100} max={100} onChange={sat => setA({ sat })} />
-                            <Slider label="Brightness" field="adj-light" value={adjust.light} min={-100} max={100} onChange={light => setA({ light })} />
-                            <Slider label="Contrast" field="adj-contrast" value={adjust.contrast} min={-100} max={100} onChange={contrast => setA({ contrast })} />
+                            <Slider label={L("Hue")} field="adj-hue" value={adjust.hue} min={-180} max={180} onChange={hue => setA({ hue })} />
+                            <Slider label={L("Saturation")} field="adj-sat" value={adjust.sat} min={-100} max={100} onChange={sat => setA({ sat })} />
+                            <Slider label={L("Brightness")} field="adj-light" value={adjust.light} min={-100} max={100} onChange={light => setA({ light })} />
+                            <Slider label={L("Contrast")} field="adj-contrast" value={adjust.contrast} min={-100} max={100} onChange={contrast => setA({ contrast })} />
                         </>
                     ) : (
                         <>
                             <div style={{ display: "flex", alignItems: "center", height: 26 }}>
-                                <IconButton name="droplet" title="Current Color" data="tex-color" on={texture.source === "color"} onClick={() => setX({ source: "color" })} size={12} />
-                                <IconButton name="image" title="Pixels" data="tex-pixels" on={texture.source === "pixels"} onClick={() => setX({ source: "pixels" })} size={12} />
+                                <IconButton name="droplet" title={L("Current Color")} data="tex-color" on={texture.source === "color"} onClick={() => setX({ source: "color" })} size={12} />
+                                <IconButton name="image" title={L("Pixels")} data="tex-pixels" on={texture.source === "pixels"} onClick={() => setX({ source: "pixels" })} size={12} />
                                 <span style={{ flex: 1 }} />
-                                <IconButton name="dice" title="Shuffle" data="tex-seed" onClick={() => setX({ seed: (texture.seed * 16807 + 1) % 2147483647 })} size={12} />
+                                <IconButton name="dice" title={L("Shuffle")} data="tex-seed" onClick={() => setX({ seed: (texture.seed * 16807 + 1) % 2147483647 })} size={12} />
                             </div>
-                            <Slider label="Block" field="tex-block" value={texture.block} min={1} max={16} onChange={block => setX({ block })} />
-                            <Slider label="Noise" field="tex-noise" value={texture.noise} min={0} max={100} onChange={noise => setX({ noise })} />
-                            <Slider label="Hue" field="tex-hue" value={texture.hue} min={0} max={60} onChange={hue => setX({ hue })} />
+                            <Slider label={L("Block")} field="tex-block" value={texture.block} min={1} max={16} onChange={block => setX({ block })} />
+                            <Slider label={L("Noise")} field="tex-noise" value={texture.noise} min={0} max={100} onChange={noise => setX({ noise })} />
+                            <Slider label={L("Hue")} field="tex-hue" value={texture.hue} min={0} max={60} onChange={hue => setX({ hue })} />
                         </>
                     )}
                     <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                        <IconButton name="thumbtack" title="Carry Over" data="sel-panel-carry"
+                        <IconButton name="thumbtack" title={L("Carry Over")} data="sel-panel-carry"
                             on={panel === "adjust" ? same(carried.adjust, adjust) : same(carried.texture, texture)}
                             onClick={() => setCarry({ ...carry, [panel]: panel === "adjust" ? adjust : texture })} size={12} />
                         <span style={{ flex: 1 }} />
-                        <IconButton name="xmark" title="Cancel" data="sel-panel-cancel" onClick={() => close(false)} size={12} />
-                        <IconButton name="check" title="Apply" data="sel-panel-apply" onClick={() => close(true)} size={12} />
+                        <IconButton name="xmark" title={L("Cancel")} data="sel-panel-cancel" onClick={() => close(false)} size={12} />
+                        <IconButton name="check" title={L("Apply")} data="sel-panel-apply" onClick={() => close(true)} size={12} />
                     </div>
                 </div>
             )}
             <div style={{ display: "flex", alignItems: "center" }}>
-                <div data-sel-grip title="Move" onPointerDown={startDrag} onDoubleClick={() => place(null)}
+                <div data-sel-grip title={L("Move")} onPointerDown={startDrag} onDoubleClick={() => place(null)}
                     style={{ width: 16, alignSelf: "stretch", display: "flex", alignItems: "center", justifyContent: "center", cursor: "move" }}>
                     <Icon name="grip" size={10} color="var(--darkText)" />
                 </div>

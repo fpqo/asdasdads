@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PanelProps } from "vmrm-sdk";
 import { Icon } from "./icons";
 import { Section, small } from "./section";
@@ -6,10 +6,11 @@ import { KeyActions } from "./actions";
 import { findModel } from "./texture";
 import { baseName, blankTexture, type Geometry, type ModelEntry } from "./models";
 import { useModelGeometry } from "./ModelDoc";
-import { hiddenParts, partFaces, useModelSelection } from "./modelState";
+import { hiddenParts, onRevealPart, partFaceIndex, partFaces, useModelSelection } from "./modelState";
 import type { PackData } from "./pack";
 import { TexturePicker, useTreeDrop } from "./texturePicker";
 import type { Slot } from "./models";
+import { L } from "./i18n";
 
 type P = PanelProps<PackData>;
 
@@ -32,10 +33,10 @@ function SlotRow({ data, setData, entry, slot, open, children }: {
             onDoubleClick={() => ok && open(id)}
             style={{
                 padding: "4px 6px 4px 8px", borderBottom: "1px solid var(--subBorder)", cursor: "pointer",
-                backgroundColor: over ? "var(--chosenWindowButtonBackground)" : on ? "var(--subSubBackground)" : "transparent",
+                backgroundColor: over ? "var(--glass-chosen)" : on ? "var(--glass-subsub)" : "transparent",
                 boxShadow: on ? "inset 2px 0 0 var(--chosenWindowButtonBackground)" : "none"
             }}>
-            <div style={{ fontSize: 11, color: ok ? (on ? "var(--stressText)" : "var(--subText)") : "var(--danger)", marginBottom: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={slot.label}>{slot.label}</div>
+            <div style={{ fontSize: 11, color: ok ? (on ? "var(--stressText)" : "var(--subText)") : "var(--danger)", marginBottom: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={L(slot.label)}>{L(slot.label)}</div>
             {children(ok ? id : null)}
         </div>
     );
@@ -79,18 +80,18 @@ function Textures({ data, setData, entry, geo, open }: { data: PackData, setData
                                 value={creating.path} data-new-path={s.key}
                                 onChange={e => setCreating({ ...creating, path: e.target.value.toLowerCase() })}
                                 onKeyDown={e => { if (e.key === "Enter") create(); if (e.key === "Escape") setCreating(null); }} />
-                            <select style={{ ...select, flex: "0 0 auto" }} value={creating.size} title="Size" data-new-size={s.key}
+                            <select style={{ ...select, flex: "0 0 auto" }} value={creating.size} title={L("Size")} data-new-size={s.key}
                                 onChange={e => setCreating({ ...creating, size: e.target.value })}>
                                 {[...new Set([creating.size, "16", "32", "64", "128", "256", "64x32", "128x64"])].map(v => <option key={v} value={v}>{v}</option>)}
                             </select>
-                            {small("check", "Create", create, { disabled: !pathOk(creating.path), data: "new-create-" + s.key })}
+                            {small("check", L("Create"), create, { disabled: !pathOk(creating.path), data: "new-create-" + s.key })}
                         </div>
                     ) : (
                         <div style={{ display: "flex", alignItems: "center", gap: 4 }} onClick={e => e.stopPropagation()}>
                             <TexturePicker textures={sorted} value={bound} data={s.key}
                                 onPick={v => updateModel(setData, entry.id, m => ({ ...m, bind: { ...m.bind, [s.key]: v }, slot: s.key }))} />
-                            {small("jump", "Open Texture", () => bound && open(bound), { disabled: !bound, data: "open-texture-" + s.key })}
-                            {small("plus", "New Texture", () => startCreate(s.key), { data: "new-texture-" + s.key })}
+                            {small("jump", L("Open Texture"), () => bound && open(bound), { disabled: !bound, data: "open-texture-" + s.key })}
+                            {small("plus", L("New Texture"), () => startCreate(s.key), { data: "new-texture-" + s.key })}
                         </div>
                     )}
                 </SlotRow>
@@ -101,19 +102,56 @@ function Textures({ data, setData, entry, geo, open }: { data: PackData, setData
 
 const ROW = 22, INDENT = 14;
 
+function useViewport(ref: React.RefObject<HTMLDivElement | null>) {
+    const [view, setView] = useState({ top: 0, height: 600 });
+    useLayoutEffect(() => {
+        const el = ref.current?.parentElement;
+        if (!el) return;
+        const read = () => setView(v => v.top === el.scrollTop && v.height === el.clientHeight ? v : { top: el.scrollTop, height: el.clientHeight });
+        read();
+        el.addEventListener("scroll", read, { passive: true });
+        const ro = new ResizeObserver(read);
+        ro.observe(el);
+        return () => {
+            el.removeEventListener("scroll", read);
+            ro.disconnect();
+        };
+    }, []);
+    return view;
+}
+
 function Outliner({ setData, entry, geo, collapsed, setCollapsed }: { setData: P["setData"], entry: ModelEntry, geo: Geometry, collapsed: Set<string>, setCollapsed: (s: Set<string>) => void }) {
     const [selected, setSelected] = useModelSelection(entry.id);
     const [hover, setHover] = useState(-1);
-    const hidden = hiddenParts(geo, entry.hidden);
-    const own = new Set(entry.hidden ?? []);
-    const hasChild = new Set(geo.parts.map(p => p.parent).filter(k => k >= 0));
-    const rows: { i: number, depth: number }[] = [];
-    const visit = (parent: number, depth: number) => geo.parts.forEach((p, i) => {
-        if (p.parent !== parent || depth > 32) return;
-        rows.push({ i, depth });
-        if (!collapsed.has(p.id)) visit(i, depth + 1);
-    });
-    visit(-1, 0);
+    const root = useRef<HTMLDivElement>(null);
+    const view = useViewport(root);
+    const hidden = useMemo(() => hiddenParts(geo, entry.hidden), [geo, entry.hidden]);
+    const own = useMemo(() => new Set(entry.hidden ?? []), [entry.hidden]);
+    const children = useMemo(() => {
+        const out: number[][] = geo.parts.map(() => []);
+        const top: number[] = [];
+        geo.parts.forEach((p, i) => {
+            if (p.parent === -1) top.push(i);
+            else if (p.parent >= 0) out[p.parent]?.push(i);
+        });
+        return { out, top };
+    }, [geo]);
+    const hasChild = useMemo(() => new Set(geo.parts.map(p => p.parent).filter(k => k >= 0)), [geo]);
+    const rows = useMemo(() => {
+        const list: { i: number, depth: number }[] = [];
+        const visit = (ids: number[], depth: number) => {
+            if (depth > 32) return;
+            for (const i of ids) {
+                list.push({ i, depth });
+                if (!collapsed.has(geo.parts[i].id)) visit(children.out[i] ?? [], depth + 1);
+            }
+        };
+        visit(children.top, 0);
+        return list;
+    }, [geo, children, collapsed]);
+    const faceIndex = partFaceIndex(geo);
+    const chosen = useMemo(() => new Set(selected), [selected]);
+    const isOn = (i: number) => { const f = faceIndex[i] ?? []; return f.length > 0 && f.every(x => chosen.has(x)); };
 
     function toggle(i: number, solo: boolean) {
         const id = geo.parts[i].id;
@@ -133,9 +171,10 @@ function Outliner({ setData, entry, geo, collapsed, setCollapsed }: { setData: P
 
     function pick(i: number, add: boolean) {
         const faces = partFaces(geo, i);
-        const all = faces.every(f => selected.includes(f));
-        if (add) setSelected(all ? selected.filter(f => !faces.includes(f)) : [...new Set([...selected, ...faces])]);
-        else setSelected(all && selected.length === faces.length ? [] : faces);
+        const all = faces.every(f => chosen.has(f));
+        const mine = new Set(faces);
+        if (add) setSelected(all ? selected.filter(f => !mine.has(f)) : [...new Set([...selected, ...faces])]);
+        else setSelected(all && chosen.size === faces.length ? [] : [...faces]);
     }
 
     function fold(id: string) {
@@ -144,12 +183,41 @@ function Outliner({ setData, entry, geo, collapsed, setCollapsed }: { setData: P
         setCollapsed(next);
     }
 
-    const cur = rows.findIndex(({ i }) => { const f = partFaces(geo, i); return f.length > 0 && f.every(x => selected.includes(x)); });
+    const [reveal, setReveal] = useState(-1);
+    const collapsedRef = useRef(collapsed);
+    collapsedRef.current = collapsed;
+    useEffect(() => onRevealPart((id, part) => {
+        if (id !== entry.id || !geo.parts[part]) return;
+        const up: string[] = [];
+        for (let k = geo.parts[part].parent, guard = 0; k >= 0 && guard < 64; k = geo.parts[k].parent, guard++) up.push(geo.parts[k].id);
+        if (up.some(x => collapsedRef.current.has(x))) {
+            const next = new Set(collapsedRef.current);
+            up.forEach(x => next.delete(x));
+            setCollapsed(next);
+        }
+        setReveal(part);
+    }), [entry.id, geo, setCollapsed]);
+    useLayoutEffect(() => {
+        if (reveal < 0) return;
+        const idx = rows.findIndex(r => r.i === reveal);
+        if (idx < 0) return;
+        setReveal(-1);
+        const box = root.current?.parentElement;
+        if (!box) return;
+        const y = idx * ROW + 2;
+        if (y < box.scrollTop || y + ROW > box.scrollTop + box.clientHeight) box.scrollTop = Math.max(0, y - (box.clientHeight - ROW) / 2);
+    }, [reveal, rows]);
+
+    const cur = useMemo(() => rows.findIndex(({ i }) => isOn(i)), [rows, chosen, faceIndex]);
     const curPart = cur >= 0 ? rows[cur].i : -1;
     const step = (d: number) => { if (!rows.length) return; const j = cur < 0 ? (d > 0 ? 0 : rows.length - 1) : (cur + d + rows.length) % rows.length; pick(rows[j].i, false); };
 
+    const top = Math.max(0, Math.min(view.top, rows.length * ROW + 4 - view.height));
+    const first = Math.max(0, Math.floor((top - 2) / ROW) - 8);
+    const last = Math.min(rows.length, Math.ceil((top + view.height) / ROW) + 8);
+
     return (
-        <div data-outliner onPointerLeave={() => setHover(-1)} style={{ padding: "2px 0" }}>
+        <div ref={root} data-outliner onPointerLeave={() => setHover(-1)} style={{ padding: "2px 0", height: rows.length * ROW + 4, boxSizing: "border-box", overflow: "hidden" }}>
             <KeyActions map={{
                 "parts.prev": { run: () => step(-1), enabled: () => rows.length > 0 },
                 "parts.next": { run: () => step(1), enabled: () => rows.length > 0 },
@@ -157,11 +225,11 @@ function Outliner({ setData, entry, geo, collapsed, setCollapsed }: { setData: P
                 "parts.solo": { run: () => toggle(curPart, true), enabled: () => curPart >= 0 },
                 "parts.fold": { run: () => fold(geo.parts[curPart].id), enabled: () => curPart >= 0 && hasChild.has(curPart) }
             }} />
-            {rows.map(({ i, depth }) => {
+            <div style={{ height: first * ROW }} />
+            {rows.slice(first, last).map(({ i, depth }) => {
                 const p = geo.parts[i];
                 const off = !!hidden[i];
-                const faces = partFaces(geo, i);
-                const on = faces.length > 0 && faces.every(f => selected.includes(f));
+                const on = isOn(i);
                 const group = p.kind === "group";
                 const open = !collapsed.has(p.id);
                 const icon = group ? (open ? "folder" : "folderClosed") : p.kind === "mesh" ? "mesh" : "cube";
@@ -171,9 +239,9 @@ function Outliner({ setData, entry, geo, collapsed, setCollapsed }: { setData: P
                         onDoubleClick={() => group && fold(p.id)} onPointerEnter={() => setHover(i)}
                         style={{
                             display: "flex", alignItems: "center", height: ROW, paddingLeft: 2 + depth * INDENT, cursor: "pointer", userSelect: "none",
-                            backgroundColor: on ? "var(--chosenWindowButtonBackground)" : hover === i ? "var(--subSubBackground)" : "transparent"
+                            backgroundColor: on ? "var(--glass-chosen)" : hover === i ? "var(--glass-subsub)" : "transparent"
                         }}>
-                        <div data-action="part-fold" onClick={e => { e.stopPropagation(); if (group && hasChild.has(i)) fold(p.id); }}
+                        <div data-action="part-fold" title={group && hasChild.has(i) ? (open ? L("Collapse") : L("Expand")) : undefined} onClick={e => { e.stopPropagation(); if (group && hasChild.has(i)) fold(p.id); }}
                             style={{ width: 14, height: ROW, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
                             {group && hasChild.has(i) && <Icon name={open ? "chevronDown" : "chevronRight"} size={9} color={tone} />}
                         </div>
@@ -184,7 +252,7 @@ function Outliner({ setData, entry, geo, collapsed, setCollapsed }: { setData: P
                             flex: 1, minWidth: 0, paddingLeft: 4, fontSize: 12, fontWeight: 100, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
                             color: on ? "var(--stressText)" : undefined, opacity: off ? .45 : 1
                         }}>{p.name}</span>
-                        <div title={own.has(p.id) ? "Show (Alt: Solo)" : "Hide (Alt: Solo)"} data-action="part-visible"
+                        <div title={own.has(p.id) ? L("Show (Alt: Solo)") : L("Hide (Alt: Solo)")} data-action="part-visible"
                             onClick={e => { e.stopPropagation(); toggle(i, e.altKey); }}
                             style={{ width: 26, height: ROW, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
                             <Icon name={own.has(p.id) || off ? "eyeOff" : "eye"} size={11} color={own.has(p.id) || off ? "var(--darkText)" : tone} />
@@ -209,8 +277,12 @@ function ModelPanelBody({ entry, data, setData, open, vertical, sections, setSec
 }) {
     const geo = useModelGeometry(entry);
     const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+    const groups = useMemo(() => {
+        if (!geo) return [];
+        const parents = new Set(geo.parts.map(p => p.parent));
+        return geo.parts.filter((p, i) => p.kind === "group" && parents.has(i)).map(p => p.id);
+    }, [geo]);
     if (!geo) return null;
-    const groups = geo.parts.filter((p, i) => p.kind === "group" && geo.parts.some(q => q.parent === i)).map(p => p.id);
     const allClosed = groups.length > 0 && groups.every(id => collapsed.has(id));
     const toggle = (id: string) => setSections({ ...sections, [id]: !sections[id] });
     const anyHidden = (entry.hidden ?? []).length > 0;
@@ -223,13 +295,13 @@ function ModelPanelBody({ entry, data, setData, open, vertical, sections, setSec
                 "slots.prev": { run: () => updateModel(setData, entry.id, m => ({ ...m, slot: slotKeys[(Math.max(0, slotKeys.indexOf(m.slot ?? "")) - 1 + slotKeys.length) % slotKeys.length] })), enabled: () => slotKeys.length > 1 },
                 "slots.next": { run: () => updateModel(setData, entry.id, m => ({ ...m, slot: slotKeys[(Math.max(0, slotKeys.indexOf(m.slot ?? "")) + 1) % slotKeys.length] })), enabled: () => slotKeys.length > 1 }
             }} />
-            <Section data="model-textures" title="Textures" icon="image" collapsed={!!sections.textures} toggle={() => toggle("textures")} vertical={vertical} width={240}>
+            <Section data="model-textures" title={L("Textures")} icon="image" collapsed={!!sections.textures} toggle={() => toggle("textures")} vertical={vertical} width={240}>
                 <Textures data={data} setData={setData} entry={entry} geo={geo} open={open} />
             </Section>
-            <Section data="model-parts" title="Outliner" icon="layers" collapsed={!!sections.parts} toggle={() => toggle("parts")} vertical={vertical} grow
+            <Section data="model-parts" title={L("Outliner")} icon="layers" collapsed={!!sections.parts} toggle={() => toggle("parts")} vertical={vertical} grow
                 actions={<>
-                    {small(allClosed ? "folder" : "folderClosed", allClosed ? "Expand All" : "Collapse All", () => setCollapsed(allClosed ? new Set() : new Set(groups)), { disabled: !groups.length, data: "parts-fold-all" })}
-                    {small("eye", "Show All", () => updateModel(setData, entry.id, m => ({ ...m, hidden: [] })), { disabled: !anyHidden, data: "parts-show-all" })}
+                    {small(allClosed ? "folder" : "folderClosed", allClosed ? L("Expand All") : L("Collapse All"), () => setCollapsed(allClosed ? new Set() : new Set(groups)), { disabled: !groups.length, data: "parts-fold-all" })}
+                    {small("eye", L("Show All"), () => updateModel(setData, entry.id, m => ({ ...m, hidden: [] })), { disabled: !anyHidden, data: "parts-show-all" })}
                 </>}>
                 <Outliner setData={setData} entry={entry} geo={geo} collapsed={collapsed} setCollapsed={setCollapsed} />
             </Section>

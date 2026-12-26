@@ -2,6 +2,8 @@ import type { Texture } from "./layers";
 import { api } from "./runtime";
 import { baseName, blankTexture, detectFormat, EmptyModel, parseModel, type ModelEntry } from "./models";
 import { templatePixels } from "./UvView";
+import { loadParents, parentSource } from "./modelParents";
+import { L } from "./i18n";
 
 const PATH = /^[a-z0-9_.-]+(\/[a-z0-9_.-]+)*$/;
 
@@ -9,7 +11,7 @@ export function prepareModel(textures: Texture[], name: string, text: string, te
     const created: Texture[] = [];
     const format = detectFormat(name, text);
     const geo = parseModel(format, text);
-    if (!geo.slots.length) throw new EmptyModel("The model is empty.");
+    if (!geo.slots.length) throw new EmptyModel(L("The model is empty."));
     const base = baseName(name);
     const bind: Record<string, string | null> = {};
     geo.slots.forEach((slot, i) => {
@@ -69,7 +71,37 @@ function materials(text: string) {
     return out;
 }
 
-export async function readModModels(namespace: string, textures: Texture[], info: { folder: string, resources: string }) {
+function byName(textures: Texture[], ref: string | null | undefined) {
+    const key = ref?.trim().replace(/\.png$/i, "").split(/[/\\:]/).pop()?.toLowerCase();
+    if (!key || key.startsWith("#")) return null;
+    return textures.filter(t => t.path.split("/").pop() === key).sort((a, b) => a.path.length - b.path.length)[0]?.id ?? null;
+}
+
+export function bindByName(entry: ModelEntry, textures: Texture[]) {
+    const keys = Object.keys(entry.bind);
+    for (const key of keys) entry.bind[key] ??= byName(textures, key) ?? (keys.length === 1 ? byName(textures, baseName(entry.name)) : null);
+    return entry;
+}
+
+export async function readLooseModel(textures: Texture[], folder: string, file: string): Promise<ModelEntry> {
+    const read = (p: string) => api().files.readText(folder, p).catch(() => null);
+    const text = await read(file);
+    if (text === null) throw new Error(L("Not found"));
+    const name = file.split("/").pop()!;
+    if (/\.json$/i.test(name)) await loadParents(text, { ...parentSource(), folder });
+    const { entry } = prepareModel(textures, name, text, false, false);
+    let mtl = new Map<string, string>();
+    const lib = /\.obj$/i.test(name) ? /^mtllib\s+(.+)$/m.exec(text)?.[1].trim() : null;
+    if (lib) mtl = materials(await read(file.slice(0, file.lastIndexOf("/") + 1) + lib) ?? "");
+    for (const key of Object.keys(entry.bind)) {
+        const map = mtl.get(key);
+        const loc = map && !map.startsWith("#") ? location(map.replace(/\.png$/i, "")) : null;
+        entry.bind[key] ??= (loc ? textures.find(t => t.path === loc.path.replace(/^textures\//, ""))?.id : null) ?? byName(textures, map);
+    }
+    return { ...bindByName(entry, textures), file, loose: true, synced: sourceKey(text) };
+}
+
+export async function readModModels(namespace: string, textures: Texture[], info: { folder: string, resources: string, minecraft?: string }) {
     const root = `${info.resources}assets/${namespace}/models`;
     const files: string[] = [];
     await walk(info.folder, root, files);
@@ -112,6 +144,7 @@ export async function readModModels(namespace: string, textures: Texture[], info
                 used.add(file);
                 models.push(await objEntry(file, rel(f), typeof j.textures === "object" && j.textures ? j.textures : {}));
             } else {
+                await loadParents(text, { folder: info.folder, resources: info.resources, minecraft: info.minecraft ?? parentSource().minecraft });
                 const { entry } = prepareModel(textures, rel(f), text, false, false);
                 models.push({ ...entry, file: f, synced: sourceKey(text) });
             }

@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
-import { iconOverrides, iconRegistry, iconsChanged, overrideSize } from "../system/icons";
+import { iconOverrides, iconRegistry, iconsChanged, overrideSize, userIcons } from "../system/icons";
 import { errorText, showNotice, useStore } from "../system/store";
 import { Icons } from "../ui/icons";
 import { BarButton } from "../ui/common";
+import { defaultSplash, SPLASH } from "../system/splash";
 
 const TEMPLATE = 16;
 
@@ -26,6 +27,7 @@ async function templatePng(svg: string) {
 export function IconSettings() {
     const list = useStore(iconRegistry);
     const overrides = useStore(iconOverrides);
+    const mine = useStore(userIcons);
     const [busy, setBusy] = useState(false);
     const closeSvg = list.find(it => it.owner === "vmrm" && it.name === "xmark")?.svg ?? "";
 
@@ -46,7 +48,7 @@ export function IconSettings() {
     const templates = () => run(async () => {
         const files = [];
         for (const it of list) {
-            const data = await templatePng(it.svg).catch(() => null);
+            const data = it.name === SPLASH ? Array.from(await defaultSplash()) : await templatePng(it.svg).catch(() => null);
             if (data) files.push({ name: it.name, data });
         }
         await invoke("icon_templates", { files });
@@ -71,15 +73,15 @@ export function IconSettings() {
                             return (
                                 <div key={it.name} title={it.name.startsWith(owner + ".") ? it.name.slice(owner.length + 1) : it.name} data-icon={it.name} data-overridden={o ? "yes" : undefined}
                                     onClick={() => pick(it.name)}
-                                    onContextMenu={e => { e.preventDefault(); if (o) reset(it.name); }}
+                                    onContextMenu={e => { e.preventDefault(); if (mine.has(it.name)) reset(it.name); }}
                                     style={{
                                         width: 36, height: 36, display: "flex", alignItems: "center", justifyContent: "center", position: "relative", cursor: "pointer",
-                                        border: "1px solid var(--subBorder)", backgroundColor: o ? "var(--subSubBackground)" : undefined
+                                        border: "1px solid var(--subBorder)", backgroundColor: o ? "var(--glass-subsub)" : undefined
                                     }}>
                                     {o
                                         ? <img src={o.url} data-icon-override {...overrideSize(o, 16)} draggable={false} style={{ imageRendering: "pixelated", display: "block" }} />
                                         : <img src={svgUrl(it.svg, 14, "#9aa0a6")} width={14} height={14} draggable={false} style={{ display: "block" }} />}
-                                    {o && (
+                                    {mine.has(it.name) && (
                                         <span title="Reset" data-icon-reset={it.name} onClick={e => { e.stopPropagation(); reset(it.name); }}
                                             style={{ position: "absolute", right: 1, top: 1, opacity: .7 }}>
                                             <img src={svgUrl(closeSvg, 8, "#9aa0a6")} width={8} height={8} draggable={false} style={{ display: "block" }} />

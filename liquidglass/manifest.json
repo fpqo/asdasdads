@@ -1,0 +1,15 @@
+{
+  "id": "vmrm.liquidglass",
+  "name": "Liquid Glass",
+  "version": "0.4.0",
+  "sdk": 1,
+  "main": "main.js",
+  "page": "README.md",
+  "description": "Liquid glass and lens effects with an optional springy motion for panels, the toolbar, menus and the radial menu, chosen in the theme editor.",
+  "authors": [
+    "VMRM"
+  ],
+  "permissions": [
+    "registerThemes"
+  ]
+}

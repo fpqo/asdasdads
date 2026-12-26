@@ -1,4 +1,10 @@
 import { emit as emitExpr, constant, parse, check, type Lang, usesMth } from "./molang";
+import { runtimeFiles, type FxGen } from "./fxExport";
+import type { CodeTarget } from "./codeTarget";
+import { atLeast } from "./versions";
+import { classMap, renameClasses } from "./javaTemplate";
+import { toYarn, yarnFileClass, yarnTable } from "./yarnNames";
+import { legacyGenerate, legacyHooks } from "./legacySpec";
 
 export type Ex = string;
 export type V3x = [Ex, Ex, Ex];
@@ -79,16 +85,17 @@ export function sortedStops(stops: Stop[]) {
     return [...stops].sort((a, b) => a.t - b.t);
 }
 
-export type GenOptions = { lang: Lang, pkg: string, modid: string };
+export type GenOptions = { lang: Lang, pkg: string, modid: string, target: CodeTarget, split?: boolean };
 export type GenFile = { path: string, text: string };
+export type HookLine = { path: string, text: string };
 
-const fmt = (v: number) => {
+export const fmt = (v: number) => {
     const r = Math.round(v * 10000) / 10000;
     const s = String(Object.is(r, -0) ? 0 : r);
     return s.includes(".") ? s : s + ".0";
 };
 
-class Code {
+export class Code {
     lines: string[] = [];
     depth = 0;
     line(s = "") {
@@ -98,6 +105,50 @@ class Code {
     open(s: string) { this.line(s + " {"); this.depth++; return this; }
     close(s = "}") { this.depth--; this.line(s); return this; }
     text() { return this.lines.join("\n") + "\n"; }
+}
+
+type G = GenOptions & { kt: boolean, at: (v: string) => boolean, fabric: boolean, neo: boolean, forge: boolean, quad: boolean };
+
+function gen(o: GenOptions): G {
+    const at = (v: string) => atLeast(o.target.mc, v);
+    const api = o.target.api;
+    return { ...o, kt: o.lang === "kotlin", at, fabric: api === "fabric", neo: api === "neoforge", forge: api === "forge", quad: at("1.21.9") };
+}
+
+function typeRef(g: G, k: string) {
+    return g.fabric ? `ModParticles.${k}` : `ModParticles.${k}.get()`;
+}
+
+function lightName(g: G) {
+    return g.at("26.1") ? "getLightCoords" : "getLightColor";
+}
+
+function providerParams(g: G) {
+    const base = g.kt
+        ? "type: SimpleParticleType, level: ClientLevel, x: Double, y: Double, z: Double, xd: Double, yd: Double, zd: Double"
+        : "SimpleParticleType type, ClientLevel level, double x, double y, double z, double xd, double yd, double zd";
+    if (!g.quad) return base;
+    return base + (g.kt ? ", random: RandomSource" : ", RandomSource random");
+}
+
+function identifier(g: G) {
+    return g.at("1.21.11") ? "Identifier" : "ResourceLocation";
+}
+
+function idCall(g: G, ns: string, path: string) {
+    if (g.at("1.21")) return `${identifier(g)}.fromNamespaceAndPath(${ns}, ${path})`;
+    return g.kt ? `ResourceLocation(${ns}, ${path})` : `new ResourceLocation(${ns}, ${path})`;
+}
+
+function lerpHelper(g: G, body: Code) {
+    body.line();
+    if (g.kt) {
+        body.line("private fun lerp(t: Double, a: Double, b: Double): Double = a + (b - a) * t");
+        return;
+    }
+    body.open("private static double lerp(double t, double a, double b)");
+    body.line("return a + (b - a) * t;");
+    body.close();
 }
 
 function exprCode(src: Ex, lang: Lang, ref: (n: string) => string) {
@@ -142,66 +193,64 @@ function imports(lang: Lang, list: string[]) {
     return [...new Set(list)].sort().map(i => lang === "kotlin" ? `import ${i}` : `import ${i};`);
 }
 
-function particleClass(s: SpecEntry, o: GenOptions, mth: { used: boolean }): string {
-    const { lang } = o;
-    const kt = lang === "kotlin";
+function header(c: Code, g: G, imp: string[]) {
+    c.line(stmt(g.lang, `package ${g.pkg}`));
+    c.line();
+    imports(g.lang, imp).forEach(l => c.line(l));
+    c.line();
+}
+
+function particleClass(s: SpecEntry, g: G): string {
+    const { lang, kt } = g;
     const cls = pascal(s.name) + "Particle";
     const ref = particleRef();
+    const mth = { used: false };
     const ex = (src: Ex) => {
         const r = exprCode(src, lang, ref);
         if (usesMth(r.node)) mth.used = true;
         return r.code;
     };
-    const c = new Code();
     const imp = [
         "net.minecraft.client.multiplayer.ClientLevel", "net.minecraft.client.particle.Particle", "net.minecraft.client.particle.ParticleProvider",
-        "net.minecraft.client.particle.ParticleRenderType", "net.minecraft.client.particle.SpriteSet", "net.minecraft.client.particle.TextureSheetParticle",
-        "net.minecraft.core.particles.SimpleParticleType"
+        "net.minecraft.client.particle.SpriteSet", "net.minecraft.core.particles.SimpleParticleType"
     ];
+    if (g.quad) imp.push("net.minecraft.client.particle.SingleQuadParticle", "net.minecraft.util.RandomSource");
+    else imp.push("net.minecraft.client.particle.ParticleRenderType", "net.minecraft.client.particle.TextureSheetParticle");
     const body = new Code();
     body.depth = 1;
     const st = (x: string) => body.line(stmt(lang, x));
-    const tint = (r: string, g: string, b: string, a: string) => {
+    const tint = (r: string, gg: string, b: string, a: string) => {
         st(`rCol = ${f(lang, r)}`);
-        st(`gCol = ${f(lang, g)}`);
+        st(`gCol = ${f(lang, gg)}`);
         st(`bCol = ${f(lang, b)}`);
         st(`alpha = ${f(lang, a)}`);
     };
 
     if (kt) {
-        body.line(`private val r1 = random.nextDouble()`);
-        body.line(`private val r2 = random.nextDouble()`);
-        body.line(`private val r3 = random.nextDouble()`);
-        body.line(`private val r4 = random.nextDouble()`);
+        ["r1", "r2", "r3", "r4"].forEach(r => body.line(`private val ${r} = random.nextDouble()`));
         body.line();
         body.open("init");
-        st("this.xd = xd");
-        st("this.yd = yd");
-        st("this.zd = zd");
     } else {
         body.line("private final SpriteSet sprites;");
-        body.line("private final double r1 = random.nextDouble();");
-        body.line("private final double r2 = random.nextDouble();");
-        body.line("private final double r3 = random.nextDouble();");
-        body.line("private final double r4 = random.nextDouble();");
+        ["r1", "r2", "r3", "r4"].forEach(r => body.line(`private final double ${r} = random.nextDouble();`));
         body.line();
         body.open(`public ${cls}(ClientLevel level, double x, double y, double z, double xd, double yd, double zd, SpriteSet sprites)`);
-        st("super(level, x, y, z)");
+        st(g.quad ? "super(level, x, y, z, sprites.first())" : "super(level, x, y, z)");
         st("this.sprites = sprites");
-        st("this.xd = xd");
-        st("this.yd = yd");
-        st("this.zd = zd");
     }
+    st("this.xd = xd");
+    st("this.yd = yd");
+    st("this.zd = zd");
     st("lifetime = 0");
     st(kt ? `lifetime = Math.max(1, Math.round(${ex(s.life)} * 20.0).toInt())` : `lifetime = Math.max(1, (int) Math.round(${ex(s.life)} * 20.0))`);
     st(`hasPhysics = ${s.collide}`);
     st(`roll = ${f(lang, `Math.toRadians(${ex(s.rotation)})`)}`);
     st("oRoll = roll");
     if (s.colorMode === "constant") {
-        const [r, g, b] = hexRgb(s.color);
-        tint(fmt(r), fmt(g), fmt(b), fmt(s.alpha));
+        const [r, gg, b] = hexRgb(s.color);
+        tint(fmt(r), fmt(gg), fmt(b), fmt(s.alpha));
     }
-    st(s.frames === "age" ? "setSpriteFromAge(sprites)" : "pickSprite(sprites)");
+    st(s.frames === "age" ? "setSpriteFromAge(sprites)" : g.quad ? "setSprite(sprites.get(random))" : "pickSprite(sprites)");
     st("update()");
     body.close();
     body.line();
@@ -248,15 +297,15 @@ function particleClass(s: SpecEntry, o: GenOptions, mth: { used: boolean }): str
         const col = (x: Stop) => [...hexRgb(x.color), x.alpha].map(fmt);
         body.line(decl(lang, "t", kt ? "age.toDouble() / lifetime" : "(double) age / lifetime"));
         if (stops.length === 1) {
-            const [r, g, b, a] = col(stops[0]);
-            tint(r, g, b, a);
+            const [r, gg, b, a] = col(stops[0]);
+            tint(r, gg, b, a);
         } else {
             for (let i = 0; i <= stops.length; i++) {
                 const head = i === 0 ? `if (t <= ${fmt(stops[0].t)})` : i === stops.length ? "else" : `else if (t <= ${fmt(stops[i].t)})`;
                 if (i === 0) body.open(head); else { body.depth--; body.line(`} ${head} {`); body.depth++; }
                 if (i === 0 || i === stops.length) {
-                    const [r, g, b, a] = col(stops[i === 0 ? 0 : stops.length - 1]);
-                    tint(r, g, b, a);
+                    const [r, gg, b, a] = col(stops[i === 0 ? 0 : stops.length - 1]);
+                    tint(r, gg, b, a);
                 } else {
                     const A = stops[i - 1], B = stops[i];
                     const ca = col(A), cb = col(B);
@@ -272,31 +321,44 @@ function particleClass(s: SpecEntry, o: GenOptions, mth: { used: boolean }): str
     body.close();
     body.line();
 
-    const render = s.translucent ? "PARTICLE_SHEET_TRANSLUCENT" : "PARTICLE_SHEET_OPAQUE";
-    if (kt) {
-        body.line(`override fun getRenderType(): ParticleRenderType = ParticleRenderType.${render}`);
-        if (s.glow) {
-            body.line();
-            body.line("override fun getLightColor(partialTick: Float): Int = 15728880");
-        }
-        body.line();
-        body.open("class Provider(private val sprites: SpriteSet) : ParticleProvider<SimpleParticleType>");
-        body.line("override fun createParticle(type: SimpleParticleType, level: ClientLevel, x: Double, y: Double, z: Double, xd: Double, yd: Double, zd: Double): Particle =");
-        body.line(`    ${cls}(level, x, y, z, xd, yd, zd, sprites)`);
-        body.close();
-    } else {
-        body.line("@Override");
-        body.open("public ParticleRenderType getRenderType()");
-        st(`return ParticleRenderType.${render}`);
-        body.close();
-        if (s.glow) {
-            body.line();
+    const light = lightName(g);
+    if (g.quad) {
+        const layer = s.translucent ? "TRANSLUCENT" : "OPAQUE";
+        if (kt) body.line(`override fun getLayer(): SingleQuadParticle.Layer = SingleQuadParticle.Layer.${layer}`);
+        else {
             body.line("@Override");
-            body.open("protected int getLightColor(float partialTick)");
+            body.open("protected SingleQuadParticle.Layer getLayer()");
+            st(`return SingleQuadParticle.Layer.${layer}`);
+            body.close();
+        }
+    } else {
+        const render = s.translucent ? "PARTICLE_SHEET_TRANSLUCENT" : "PARTICLE_SHEET_OPAQUE";
+        if (kt) body.line(`override fun getRenderType(): ParticleRenderType = ParticleRenderType.${render}`);
+        else {
+            body.line("@Override");
+            body.open("public ParticleRenderType getRenderType()");
+            st(`return ParticleRenderType.${render}`);
+            body.close();
+        }
+    }
+    if (s.glow) {
+        body.line();
+        if (kt) body.line(`override fun ${light}(partialTick: Float): Int = 15728880`);
+        else {
+            body.line("@Override");
+            body.open(`protected int ${light}(float partialTick)`);
             st("return 15728880");
             body.close();
         }
-        body.line();
+    }
+    if (mth.used) lerpHelper(g, body);
+    body.line();
+    if (kt) {
+        body.open("class Provider(private val sprites: SpriteSet) : ParticleProvider<SimpleParticleType>");
+        body.line(`override fun createParticle(${providerParams(g)}): Particle =`);
+        body.line(`    ${cls}(level, x, y, z, xd, yd, zd, sprites)`);
+        body.close();
+    } else {
         body.open("public static class Provider implements ParticleProvider<SimpleParticleType>");
         body.line("private final SpriteSet sprites;");
         body.line();
@@ -305,27 +367,24 @@ function particleClass(s: SpecEntry, o: GenOptions, mth: { used: boolean }): str
         body.close();
         body.line();
         body.line("@Override");
-        body.open("public Particle createParticle(SimpleParticleType type, ClientLevel level, double x, double y, double z, double xd, double yd, double zd)");
+        body.open(`public Particle createParticle(${providerParams(g)})`);
         st(`return new ${cls}(level, x, y, z, xd, yd, zd, sprites)`);
         body.close();
         body.close();
     }
 
-    if (mth.used) imp.push("net.minecraft.util.Mth");
-    c.line(stmt(lang, `package ${o.pkg}`));
-    c.line();
-    imports(lang, imp).forEach(l => c.line(l));
-    c.line();
-    if (kt) c.line(`class ${cls}(level: ClientLevel, x: Double, y: Double, z: Double, xd: Double, yd: Double, zd: Double, private val sprites: SpriteSet) : TextureSheetParticle(level, x, y, z) {`);
-    else c.line(`public class ${cls} extends TextureSheetParticle {`);
+    const c = new Code();
+    header(c, g, imp);
+    const base = g.quad ? "SingleQuadParticle(level, x, y, z, sprites.first())" : "TextureSheetParticle(level, x, y, z)";
+    if (kt) c.line(`class ${cls}(level: ClientLevel, x: Double, y: Double, z: Double, xd: Double, yd: Double, zd: Double, private val sprites: SpriteSet) : ${base} {`);
+    else c.line(`public class ${cls} extends ${g.quad ? "SingleQuadParticle" : "TextureSheetParticle"} {`);
     c.lines.push(...body.lines);
     c.line("}");
     return c.text();
 }
 
-function emitterClass(s: SpecEntry, o: GenOptions): string {
-    const { lang } = o;
-    const kt = lang === "kotlin";
+function emitterClass(s: SpecEntry, g: G): string {
+    const { lang, kt } = g;
     const cls = pascal(s.name) + "Emitter";
     const mth = { used: false };
     const ref = emitterRef();
@@ -433,7 +492,7 @@ function emitterClass(s: SpecEntry, o: GenOptions): string {
     v("dy", custom ? ex(s.dir[1]) : "py", true);
     v("dz", custom ? ex(s.dir[2]) : "pz", true);
     v("len", "Math.sqrt(dx * dx + dy * dy + dz * dz)");
-    if (s.direction === "custom") {
+    if (custom) {
         body.open("if (len > 1.0E-9)");
         st("dx /= len");
         st("dy /= len");
@@ -458,19 +517,20 @@ function emitterClass(s: SpecEntry, o: GenOptions): string {
         const o = ex(s.offset[i]);
         return o === "0.0" ? `${axis} + p${axis}` : `${axis} + ${o} + p${axis}`;
     };
-    st(`level.addParticle(ModParticles.${constName(s.name)}.get(), ${at("x", 0)}, ${at("y", 1)}, ${at("z", 2)}, dx * speed, dy * speed, dz * speed)`);
+    st(`level.addParticle(${typeRef(g, constName(s.name))}, ${at("x", 0)}, ${at("y", 1)}, ${at("z", 2)}, dx * speed, dy * speed, dz * speed)`);
     body.close();
+    if (mth.used) lerpHelper(g, body);
     body.line();
 
     if (kt) {
         body.open("class Provider : ParticleProvider<SimpleParticleType>");
-        body.line("override fun createParticle(type: SimpleParticleType, level: ClientLevel, x: Double, y: Double, z: Double, xd: Double, yd: Double, zd: Double): Particle =");
+        body.line(`override fun createParticle(${providerParams(g)}): Particle =`);
         body.line(`    ${cls}(level, x, y, z)`);
         body.close();
     } else {
         body.open("public static class Provider implements ParticleProvider<SimpleParticleType>");
         body.line("@Override");
-        body.open("public Particle createParticle(SimpleParticleType type, ClientLevel level, double x, double y, double z, double xd, double yd, double zd)");
+        body.open(`public Particle createParticle(${providerParams(g)})`);
         st(`return new ${cls}(level, x, y, z)`);
         body.close();
         body.close();
@@ -478,89 +538,189 @@ function emitterClass(s: SpecEntry, o: GenOptions): string {
 
     const imp = ["net.minecraft.client.multiplayer.ClientLevel", "net.minecraft.client.particle.NoRenderParticle", "net.minecraft.client.particle.Particle",
         "net.minecraft.client.particle.ParticleProvider", "net.minecraft.core.particles.SimpleParticleType"];
-    if (mth.used) imp.push("net.minecraft.util.Mth");
+    if (g.quad) imp.push("net.minecraft.util.RandomSource");
     const c = new Code();
-    c.line(stmt(lang, `package ${o.pkg}`));
-    c.line();
-    imports(lang, imp).forEach(l => c.line(l));
-    c.line();
+    header(c, g, imp);
     c.line(kt ? `class ${cls}(level: ClientLevel, x: Double, y: Double, z: Double) : NoRenderParticle(level, x, y, z) {` : `public class ${cls} extends NoRenderParticle {`);
     c.lines.push(...body.lines);
     c.line("}");
     return c.text();
 }
 
-function registry(specs: SpecEntry[], o: GenOptions): string {
-    const kt = o.lang === "kotlin";
+type Reg = { k: string, name: string, always: boolean };
+
+function regs(specs: SpecEntry[], fx: FxGen[]): Reg[] {
+    const out: Reg[] = [];
+    for (const s of specs) {
+        out.push({ k: constName(s.name), name: s.name, always: false });
+        out.push({ k: constName(s.name) + "_EMITTER", name: s.name + "_emitter", always: true });
+    }
+    for (const f of fx) out.push({ k: constName(f.name), name: f.name, always: true });
+    return out;
+}
+
+function fabricRegistry(list: Reg[], g: G): string {
+    const { kt } = g;
     const c = new Code();
-    c.line(stmt(o.lang, `package ${o.pkg}`));
-    c.line();
-    imports(o.lang, [
-        "net.minecraft.core.particles.ParticleType", "net.minecraft.core.particles.SimpleParticleType", "net.minecraftforge.api.distmarker.Dist",
-        "net.minecraftforge.eventbus.api.IEventBus", "net.minecraftforge.fml.loading.FMLEnvironment", "net.minecraftforge.registries.DeferredRegister",
-        "net.minecraftforge.registries.ForgeRegistries", "net.minecraftforge.registries.RegistryObject"
-    ]).forEach(l => c.line(l));
-    c.line();
+    const reg = g.at("1.19.3") ? "BuiltInRegistries.PARTICLE_TYPE" : "Registry.PARTICLE_TYPE";
+    const imp = ["net.fabricmc.fabric.api.particle.v1.FabricParticleTypes", "net.minecraft.core.Registry", "net.minecraft.core.particles.SimpleParticleType",
+        "net.minecraft.resources." + identifier(g)];
+    if (g.at("1.19.3")) imp.push("net.minecraft.core.registries.BuiltInRegistries");
+    header(c, g, imp);
     if (kt) {
         c.open("object ModParticles");
-        c.line(`const val MODID = "${o.modid}"`);
-        c.line();
-        c.line("@JvmField");
-        c.line("val PARTICLE_TYPES: DeferredRegister<ParticleType<*>> = DeferredRegister.create(ForgeRegistries.PARTICLE_TYPES, MODID)");
-        for (const s of specs) {
+        c.line(`const val MODID = "${g.modid}"`);
+        for (const r of list) {
             c.line();
             c.line("@JvmField");
-            c.line(`val ${constName(s.name)}: RegistryObject<SimpleParticleType> = PARTICLE_TYPES.register("${s.name}") { SimpleParticleType(false) }`);
-            c.line();
-            c.line("@JvmField");
-            c.line(`val ${constName(s.name)}_EMITTER: RegistryObject<SimpleParticleType> = PARTICLE_TYPES.register("${s.name}_emitter") { SimpleParticleType(true) }`);
+            c.line(`val ${r.k}: SimpleParticleType = FabricParticleTypes.simple(${r.always})`);
         }
         c.line();
         c.line("@JvmStatic");
-        c.open("fun register(modBus: IEventBus)");
-        c.line("PARTICLE_TYPES.register(modBus)");
-        c.line("if (FMLEnvironment.dist == Dist.CLIENT) ModParticleProviders.register(modBus)");
+        c.open("fun register()");
+        for (const r of list) c.line(`add("${r.name}", ${r.k})`);
+        c.close();
+        c.line();
+        c.open("private fun add(name: String, type: SimpleParticleType)");
+        c.line(`Registry.register(${reg}, ${idCall(g, "MODID", "name")}, type)`);
         c.close();
         c.close();
     } else {
         c.open("public final class ModParticles");
-        c.line(`public static final String MODID = "${o.modid}";`);
-        c.line("public static final DeferredRegister<ParticleType<?>> PARTICLE_TYPES = DeferredRegister.create(ForgeRegistries.PARTICLE_TYPES, MODID);");
-        for (const s of specs) {
-            c.line(`public static final RegistryObject<SimpleParticleType> ${constName(s.name)} = PARTICLE_TYPES.register("${s.name}", () -> new SimpleParticleType(false));`);
-            c.line(`public static final RegistryObject<SimpleParticleType> ${constName(s.name)}_EMITTER = PARTICLE_TYPES.register("${s.name}_emitter", () -> new SimpleParticleType(true));`);
-        }
+        c.line(`public static final String MODID = "${g.modid}";`);
+        for (const r of list) c.line(`public static final SimpleParticleType ${r.k} = FabricParticleTypes.simple(${r.always});`);
         c.line();
         c.open("private ModParticles()");
         c.close();
         c.line();
-        c.open("public static void register(IEventBus modBus)");
-        c.line("PARTICLE_TYPES.register(modBus);");
-        c.line("if (FMLEnvironment.dist == Dist.CLIENT) ModParticleProviders.register(modBus);");
+        c.open("public static void register()");
+        for (const r of list) c.line(`add("${r.name}", ${r.k});`);
+        c.close();
+        c.line();
+        c.open("private static void add(String name, SimpleParticleType type)");
+        c.line(`Registry.register(${reg}, ${idCall(g, "MODID", "name")}, type);`);
         c.close();
         c.close();
     }
     return c.text();
 }
 
-function providers(specs: SpecEntry[], o: GenOptions): string {
-    const kt = o.lang === "kotlin";
+function busType(g: G) {
+    return g.forge && g.at("1.21.6") ? "BusGroup" : "IEventBus";
+}
+
+function busImport(g: G) {
+    if (g.neo) return "net.neoforged.bus.api.IEventBus";
+    return g.at("1.21.6") ? "net.minecraftforge.eventbus.api.bus.BusGroup" : "net.minecraftforge.eventbus.api.IEventBus";
+}
+
+function forgeRegistry(list: Reg[], g: G): string {
+    const { kt } = g;
     const c = new Code();
-    c.line(stmt(o.lang, `package ${o.pkg}`));
-    c.line();
-    imports(o.lang, ["net.minecraftforge.client.event.RegisterParticleProvidersEvent", "net.minecraftforge.eventbus.api.EventPriority", "net.minecraftforge.eventbus.api.IEventBus"]).forEach(l => c.line(l));
-    c.line();
+    const neo = g.neo;
+    const holder = neo ? (kt ? "DeferredHolder<ParticleType<*>, SimpleParticleType>" : "DeferredHolder<ParticleType<?>, SimpleParticleType>") : "RegistryObject<SimpleParticleType>";
+    const create = neo ? "DeferredRegister.create(Registries.PARTICLE_TYPE, MODID)" : "DeferredRegister.create(ForgeRegistries.PARTICLE_TYPES, MODID)";
+    const imp = neo
+        ? ["net.minecraft.core.particles.ParticleType", "net.minecraft.core.particles.SimpleParticleType", "net.minecraft.core.registries.Registries",
+            "net.neoforged.api.distmarker.Dist", "net.neoforged.bus.api.IEventBus", "net.neoforged.fml.loading.FMLEnvironment",
+            "net.neoforged.neoforge.registries.DeferredHolder", "net.neoforged.neoforge.registries.DeferredRegister", ...(kt ? ["java.util.function.Supplier"] : [])]
+        : ["net.minecraft.core.particles.ParticleType", "net.minecraft.core.particles.SimpleParticleType", "net.minecraftforge.api.distmarker.Dist",
+            busImport(g), "net.minecraftforge.fml.loading.FMLEnvironment", "net.minecraftforge.registries.DeferredRegister",
+            "net.minecraftforge.registries.ForgeRegistries", g.at("1.17") ? "net.minecraftforge.registries.RegistryObject" : "net.minecraftforge.fml.RegistryObject"];
+    const client = neo && g.at("1.21.9") ? "FMLEnvironment.getDist() == Dist.CLIENT" : "FMLEnvironment.dist == Dist.CLIENT";
+    const bus = busType(g);
+    header(c, g, imp);
     if (kt) {
-        c.open("object ModParticleProviders");
-        c.open("fun register(modBus: IEventBus)");
-        c.line("modBus.addListener(EventPriority.NORMAL, false, RegisterParticleProvidersEvent::class.java) { onRegister(it) }");
+        c.open("object ModParticles");
+        c.line(`const val MODID = "${g.modid}"`);
+        c.line();
+        c.line("@JvmField");
+        c.line(`val PARTICLE_TYPES: DeferredRegister<ParticleType<*>> = ${create}`);
+        for (const r of list) {
+            c.line();
+            c.line("@JvmField");
+            c.line(neo
+                ? `val ${r.k}: ${holder} = PARTICLE_TYPES.register("${r.name}", Supplier { SimpleParticleType(${r.always}) })`
+                : `val ${r.k}: ${holder} = PARTICLE_TYPES.register("${r.name}") { SimpleParticleType(${r.always}) }`);
+        }
+        c.line();
+        c.line("@JvmStatic");
+        c.open(`fun register(modBus: ${bus})`);
+        c.line("PARTICLE_TYPES.register(modBus)");
+        c.line(`if (${client}) ModParticleProviders.register(modBus)`);
+        c.close();
+        c.close();
+    } else {
+        c.open("public final class ModParticles");
+        c.line(`public static final String MODID = "${g.modid}";`);
+        c.line(`public static final DeferredRegister<ParticleType<?>> PARTICLE_TYPES = ${create};`);
+        for (const r of list) c.line(`public static final ${holder} ${r.k} = PARTICLE_TYPES.register("${r.name}", () -> new SimpleParticleType(${r.always}));`);
+        c.line();
+        c.open("private ModParticles()");
         c.close();
         c.line();
-        c.open("private fun onRegister(event: RegisterParticleProvidersEvent)");
-        for (const s of specs) {
-            const n = pascal(s.name), k = constName(s.name);
-            c.line(`event.registerSpriteSet(ModParticles.${k}.get()) { sprites -> ${n}Particle.Provider(sprites) }`);
-            c.line(`event.registerSpecial(ModParticles.${k}_EMITTER.get(), ${n}Emitter.Provider())`);
+        c.open(`public static void register(${bus} modBus)`);
+        c.line("PARTICLE_TYPES.register(modBus);");
+        c.line(`if (${client}) ModParticleProviders.register(modBus);`);
+        c.close();
+        c.close();
+    }
+    return c.text();
+}
+
+type Prov = { type: string, sprite: string | null, special: string | null };
+
+function provs(specs: SpecEntry[], fx: FxGen[], g: G): Prov[] {
+    const out: Prov[] = [];
+    for (const s of specs) {
+        const n = pascal(s.name), k = constName(s.name);
+        out.push({ type: typeRef(g, k), sprite: g.kt ? `${n}Particle.Provider(sprites)` : `${n}Particle.Provider::new`, special: null });
+        out.push({ type: typeRef(g, k + "_EMITTER"), sprite: null, special: g.kt ? `${n}Emitter.Provider()` : `new ${n}Emitter.Provider()` });
+    }
+    for (const f of fx) out.push({ type: typeRef(g, constName(f.name)), sprite: `FxRuntime.provider("${g.modid}:${f.name}", sprites)`, special: null });
+    return out;
+}
+
+function spriteArg(g: G, p: Prov, sam: string) {
+    const e = p.sprite!;
+    if (g.kt) return `${sam} { sprites -> ${e} }`;
+    return e.endsWith("::new") ? e : `sprites -> ${e}`;
+}
+
+function fabricProviders(list: Prov[], fx: boolean, g: G): string {
+    const { kt } = g;
+    const v26 = g.at("26.1");
+    const regCls = v26 ? "ParticleProviderRegistry" : "ParticleFactoryRegistry";
+    const sam = v26 ? "ParticleProviderRegistry.PendingParticleProvider" : "ParticleFactoryRegistry.PendingParticleFactory";
+    const groupReg = v26 ? "ParticleGroupRegistry" : "ParticleRendererRegistry";
+    const imp = ["net.fabricmc.fabric.api.client.particle.v1." + regCls];
+    if (fx) {
+        imp.push("net.minecraft.server.packs.PackType", "net.minecraft.resources." + identifier(g));
+        if (g.quad) imp.push("net.fabricmc.fabric.api.client.particle.v1." + groupReg);
+        if (v26) imp.push("net.fabricmc.fabric.api.resource.v1.ResourceLoader", "net.minecraft.server.packs.resources.ResourceManagerReloadListener");
+        else imp.push("net.fabricmc.fabric.api.resource.ResourceManagerHelper", "net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener",
+            "net.minecraft.server.packs.resources.ResourceManager");
+    }
+    const c = new Code();
+    header(c, g, imp);
+    const id = idCall(g, "ModParticles.MODID", "\"particle_effects\"");
+    const ident = identifier(g);
+    if (kt) {
+        c.open("object ModParticleProviders");
+        c.line("@JvmStatic");
+        c.open("fun register()");
+        c.line(`val registry = ${regCls}.getInstance()`);
+        for (const p of list) c.line(p.sprite ? `registry.register(${p.type}, ${spriteArg(g, p, sam)})` : `registry.register(${p.type}, ${p.special})`);
+        if (fx && g.quad) c.line(`${groupReg}.register(FxRenderTypes.GROUP) { FxRenderTypes.group(it) }`);
+        if (fx && v26) c.line(`ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloadListener(${id}, ResourceManagerReloadListener { FxRuntime.clear() })`);
+        else if (fx) {
+            c.open("ResourceManagerHelper.get(PackType.CLIENT_RESOURCES).registerReloadListener(object : SimpleSynchronousResourceReloadListener");
+            c.line(`override fun getFabricId(): ${ident} = ${id}`);
+            c.line();
+            c.open("override fun onResourceManagerReload(manager: ResourceManager)");
+            c.line("FxRuntime.clear()");
+            c.close();
+            c.close("})");
         }
         c.close();
         c.close();
@@ -569,19 +729,112 @@ function providers(specs: SpecEntry[], o: GenOptions): string {
         c.open("private ModParticleProviders()");
         c.close();
         c.line();
-        c.open("public static void register(IEventBus modBus)");
-        c.line("modBus.addListener(EventPriority.NORMAL, false, RegisterParticleProvidersEvent.class, ModParticleProviders::onRegister);");
-        c.close();
-        c.line();
-        c.open("private static void onRegister(RegisterParticleProvidersEvent event)");
-        for (const s of specs) {
-            const n = pascal(s.name), k = constName(s.name);
-            c.line(`event.registerSpriteSet(ModParticles.${k}.get(), ${n}Particle.Provider::new);`);
-            c.line(`event.registerSpecial(ModParticles.${k}_EMITTER.get(), new ${n}Emitter.Provider());`);
+        c.open("public static void register()");
+        c.line(`${regCls} registry = ${regCls}.getInstance();`);
+        for (const p of list) c.line(p.sprite ? `registry.register(${p.type}, ${spriteArg(g, p, sam)});` : `registry.register(${p.type}, ${p.special});`);
+        if (fx && g.quad) c.line(`${groupReg}.register(FxRenderTypes.GROUP, FxRenderTypes::group);`);
+        if (fx && v26) c.line(`ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloadListener(${id}, (ResourceManagerReloadListener) manager -> FxRuntime.clear());`);
+        else if (fx) {
+            c.open("ResourceManagerHelper.get(PackType.CLIENT_RESOURCES).registerReloadListener(new SimpleSynchronousResourceReloadListener()");
+            c.line("@Override");
+            c.open(`public ${ident} getFabricId()`);
+            c.line(`return ${id};`);
+            c.close();
+            c.line();
+            c.line("@Override");
+            c.open("public void onResourceManagerReload(ResourceManager manager)");
+            c.line("FxRuntime.clear();");
+            c.close();
+            c.close("});");
         }
         c.close();
         c.close();
     }
+    return c.text();
+}
+
+function forgeProviders(list: Prov[], fx: boolean, g: G): string {
+    const { kt } = g;
+    const neo = g.neo;
+    const legacy = !g.at("1.19");
+    const mid = !legacy && !g.at("1.19.3");
+    const ev = neo ? "net.neoforged.neoforge.client.event." : "net.minecraftforge.client.event.";
+    const regEvent = legacy ? "ParticleFactoryRegisterEvent" : "RegisterParticleProvidersEvent";
+    const bus7 = g.forge && g.at("1.21.6");
+    const bus = busType(g);
+    const imp = [ev + regEvent, busImport(g)];
+    if (!neo && !bus7) imp.push("net.minecraftforge.eventbus.api.EventPriority");
+    if (legacy) imp.push("net.minecraft.client.Minecraft");
+    if ((legacy || mid) && kt) imp.push("net.minecraft.client.particle.ParticleEngine");
+    const addReload = neo && g.at("1.21.9");
+    const reloadEvent = addReload ? "AddClientReloadListenersEvent" : g.at("1.18") ? "RegisterClientReloadListenersEvent" : null;
+    const groups = fx && g.quad;
+    if (groups) imp.push(neo ? ev + "RegisterParticleGroupsEvent" : "net.minecraft.client.particle.ParticleEngine");
+    if (fx) {
+        imp.push("net.minecraft.server.packs.resources.ResourceManagerReloadListener");
+        if (reloadEvent) imp.push(ev + reloadEvent);
+        else imp.push("net.minecraft.client.Minecraft", "net.minecraft.server.packs.resources.ReloadableResourceManager");
+        if (addReload) imp.push("net.minecraft.resources." + identifier(g));
+    }
+    const listen = (cls: string, fn: string) => bus7
+        ? (kt ? `${cls}.BUS.addListener { ${fn}(it) }` : `${cls}.BUS.addListener(ModParticleProviders::${fn});`)
+        : neo
+            ? (kt ? `modBus.addListener(${cls}::class.java) { ${fn}(it) }` : `modBus.addListener(${cls}.class, ModParticleProviders::${fn});`)
+            : (kt ? `modBus.addListener(EventPriority.NORMAL, false, ${cls}::class.java) { ${fn}(it) }` : `modBus.addListener(EventPriority.NORMAL, false, ${cls}.class, ModParticleProviders::${fn});`);
+    const target = legacy ? "Minecraft.getInstance().particleEngine" : "event";
+    const spriteCall = legacy || mid ? "register" : "registerSpriteSet";
+    const specialCall = legacy || mid ? "register" : "registerSpecial";
+    const sam = legacy || mid ? "ParticleEngine.SpriteParticleRegistration" : "";
+    const c = new Code();
+    header(c, g, imp);
+    const end = kt ? "" : ";";
+    const reloadId = idCall(g, "ModParticles.MODID", "\"particle_effects\"");
+    const reloadBody = addReload
+        ? (kt ? `event.addListener(${reloadId}, ResourceManagerReloadListener { FxRuntime.clear() })` : `event.addListener(${reloadId}, (ResourceManagerReloadListener) manager -> FxRuntime.clear());`)
+        : (kt ? "event.registerReloadListener(ResourceManagerReloadListener { FxRuntime.clear() })" : "event.registerReloadListener((ResourceManagerReloadListener) manager -> FxRuntime.clear());");
+    const legacyReload = kt
+        ? "Minecraft.getInstance()?.let { (it.resourceManager as ReloadableResourceManager).registerReloadListener(ResourceManagerReloadListener { FxRuntime.clear() }) }"
+        : "if (Minecraft.getInstance() != null) ((ReloadableResourceManager) Minecraft.getInstance().getResourceManager()).registerReloadListener((ResourceManagerReloadListener) manager -> FxRuntime.clear());";
+    if (kt) {
+        c.open("object ModParticleProviders");
+        c.line("@JvmStatic");
+        c.open(`fun register(modBus: ${bus})`);
+    } else {
+        c.open("public final class ModParticleProviders");
+        c.open("private ModParticleProviders()");
+        c.close();
+        c.line();
+        c.open(`public static void register(${bus} modBus)`);
+    }
+    c.line(listen(regEvent, "onRegister"));
+    if (fx && reloadEvent) c.line(listen(reloadEvent, "onReload"));
+    if (fx && !reloadEvent) c.line(legacyReload);
+    if (groups && neo) c.line(listen("RegisterParticleGroupsEvent", "onGroups"));
+    if (groups && !neo) c.line(kt ? "ParticleEngine.registerParticleGroup(FxRenderTypes.GROUP) { FxRenderTypes.group(it) }" : "ParticleEngine.registerParticleGroup(FxRenderTypes.GROUP, FxRenderTypes::group);");
+    c.close();
+    c.line();
+    c.open(kt ? `private fun onRegister(event: ${regEvent})` : `private static void onRegister(${regEvent} event)`);
+    for (const p of list) {
+        if (p.sprite) {
+            const arg = kt && !sam ? null : spriteArg(g, p, sam);
+            if (arg === null) c.line(`${target}.${spriteCall}(${p.type}) { sprites -> ${p.sprite} }`);
+            else c.line(`${target}.${spriteCall}(${p.type}, ${arg})${end}`);
+        } else c.line(`${target}.${specialCall}(${p.type}, ${p.special})${end}`);
+    }
+    c.close();
+    if (fx && reloadEvent) {
+        c.line();
+        c.open(kt ? `private fun onReload(event: ${reloadEvent})` : `private static void onReload(${reloadEvent} event)`);
+        c.line(reloadBody);
+        c.close();
+    }
+    if (groups && neo) {
+        c.line();
+        c.open(kt ? "private fun onGroups(event: RegisterParticleGroupsEvent)" : "private static void onGroups(RegisterParticleGroupsEvent event)");
+        c.line(kt ? "event.register(FxRenderTypes.GROUP) { FxRenderTypes.group(it) }" : "event.register(FxRenderTypes.GROUP, FxRenderTypes::group);");
+        c.close();
+    }
+    c.close();
     return c.text();
 }
 
@@ -590,20 +843,51 @@ export function specJson(s: SpecEntry, texturePath: (id: string) => string | nul
     return JSON.stringify({ textures }, null, 2) + "\n";
 }
 
-export function generate(specs: SpecEntry[], o: GenOptions, texturePath: (id: string) => string | null): GenFile[] {
-    const dir = `src/main/${o.lang}/${o.pkg.replaceAll(".", "/")}/`;
+export function generate(specs: SpecEntry[], o: GenOptions, texturePath: (id: string) => string | null, fx: FxGen[] = []): GenFile[] {
+    if (o.target.legacyFolders) return legacyGenerate(specs, o, texturePath, fx);
+    const g = gen(o);
+    const pkgDir = o.pkg.replaceAll(".", "/") + "/";
+    const main = `src/main/${o.lang}/${pkgDir}`;
+    const client = o.split ? `src/client/${o.lang}/${pkgDir}` : main;
     const ext = o.lang === "kotlin" ? ".kt" : ".java";
     const out: GenFile[] = [];
     for (const s of specs) {
-        out.push({ path: dir + pascal(s.name) + "Particle" + ext, text: particleClass(s, o, { used: false }) });
-        out.push({ path: dir + pascal(s.name) + "Emitter" + ext, text: emitterClass(s, o) });
+        out.push({ path: client + pascal(s.name) + "Particle" + ext, text: particleClass(s, g) });
+        out.push({ path: client + pascal(s.name) + "Emitter" + ext, text: emitterClass(s, g) });
     }
-    out.push({ path: dir + "ModParticles" + ext, text: registry(specs, o) });
-    out.push({ path: dir + "ModParticleProviders" + ext, text: providers(specs, o) });
-    for (const s of specs) out.push({ path: `src/main/resources/assets/${o.modid}/particles/${s.name}.json`, text: specJson(s, texturePath, o.modid) });
-    return out;
+    const list = regs(specs, fx);
+    const pv = provs(specs, fx, g);
+    out.push({ path: main + "ModParticles" + ext, text: g.fabric ? fabricRegistry(list, g) : forgeRegistry(list, g) });
+    out.push({ path: client + "ModParticleProviders" + ext, text: g.fabric ? fabricProviders(pv, fx.length > 0, g) : forgeProviders(pv, fx.length > 0, g) });
+    for (const s of specs) {
+        out.push({ path: `src/main/resources/assets/${o.modid}/particles/${s.name}.json`, text: specJson(s, texturePath, o.modid) });
+        out.push({ path: `src/main/resources/assets/${o.modid}/particles/${s.name}_emitter.json`, text: "{}\n" });
+    }
+    if (fx.length) {
+        out.push(...runtimeFiles(o.pkg, o.modid, o.target, o.split ? "src/client/java/" : "src/main/java/"));
+        const atlas: string[] = [];
+        for (const f of fx) {
+            out.push({ path: `src/main/resources/assets/${o.modid}/particle_effects/${f.name}.json`, text: f.json });
+            const sprite = f.texture ? f.texture.startsWith("particle/") ? `${o.modid}:${f.texture.slice("particle/".length)}` : `${o.modid}:${f.texture}` : null;
+            if (f.texture && !f.texture.startsWith("particle/")) atlas.push(`${o.modid}:${f.texture}`);
+            out.push({ path: `src/main/resources/assets/${o.modid}/particles/${f.name}.json`, text: JSON.stringify({ textures: sprite ? [sprite] : [] }, null, 2) + "\n" });
+        }
+        if (atlas.length) out.push({ path: "src/main/resources/assets/minecraft/atlases/particles.json", text: JSON.stringify({ sources: [...new Set(atlas)].map(resource => ({ type: "single", resource })) }, null, 2) + "\n" });
+    }
+    const names = classMap(o.target);
+    const renamed = names ? out.map(f => /\.(java|kt)$/.test(f.path) ? { ...f, text: renameClasses(f.text, names) } : f) : out;
+    const yarn = o.target.mappings === "yarn" ? yarnTable(o.target.mc) : null;
+    return yarn ? renamed.map(f => /\.(java|kt)$/.test(f.path) ? { ...f, text: toYarn(f.text, yarn, yarnFileClass(f.path)) } : f) : renamed;
 }
 
-export function hookLine(lang: Lang, pkg: string) {
-    return lang === "kotlin" ? `${pkg}.ModParticles.register(MOD_BUS)` : `${pkg}.ModParticles.register(modEventBus);`;
+export function hookLines(o: GenOptions): HookLine[] {
+    if (o.target.legacyFolders) return legacyHooks(o);
+    const kt = o.lang === "kotlin";
+    const end = kt ? "" : ";";
+    if (o.target.api === "fabric") return [
+        { path: "onInitialize", text: `${o.pkg}.ModParticles.register()${end}` },
+        { path: "onInitializeClient", text: `${o.pkg}.ModParticleProviders.register()${end}` }
+    ];
+    if (o.target.api === "forge" && atLeast(o.target.mc, "1.21.6")) return [{ path: "register", text: kt ? `${o.pkg}.ModParticles.register(context.modBusGroup)` : `${o.pkg}.ModParticles.register(context.getModBusGroup());` }];
+    return [{ path: "register", text: kt ? `${o.pkg}.ModParticles.register(MOD_BUS)` : `${o.pkg}.ModParticles.register(modEventBus);` }];
 }

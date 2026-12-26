@@ -2,7 +2,7 @@ import { line } from "./paint";
 
 export type Cell = [number, number];
 
-export function constrain(tool: "line" | "rect" | "ellipse", a: Cell, b: Cell): Cell {
+export function constrain(tool: "line" | "rect" | "ellipse" | "custom", a: Cell, b: Cell): Cell {
     const dx = b[0] - a[0], dy = b[1] - a[1];
     const ax = Math.abs(dx), ay = Math.abs(dy);
     const sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;

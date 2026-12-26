@@ -1,10 +1,11 @@
 import { Euler, Matrix4, Vector3 } from "three";
 import { DEFAULT_ANIM, newLayer, uid, type Texture } from "./layers";
+import { L } from "./i18n";
 
 export class EmptyModel extends Error { }
 
 export type ModelFormat = "java" | "bedrock" | "obj";
-export type ModelEntry = { id: string, name: string, format: ModelFormat, source: string, bind: Record<string, string | null>, slot: string, hidden?: string[], file?: string, synced?: string };
+export type ModelEntry = { id: string, name: string, format: ModelFormat, source: string, bind: Record<string, string | null>, slot: string, hidden?: string[], file?: string, synced?: string, loose?: boolean, tree?: string, blend?: string[], group?: string, ext?: Record<string, unknown> };
 export type Slot = { key: string, label: string, ref: string | null, w: number, h: number };
 export type Face = "north" | "south" | "east" | "west" | "up" | "down";
 export type Rect = [number, number, number, number];
@@ -13,7 +14,7 @@ export type UvRef =
     | { kind: "box", bone: number, cube: number }
     | { kind: "bface", bone: number, cube: number, face: Face }
     | { kind: "obj", vt: number[] };
-export type FaceInfo = { slot: number, part: number, dir: Face | null, poly: [number, number][], rect: Rect | null, ref: UvRef | null };
+export type FaceInfo = { slot: number, part: number, dir: Face | null, poly: [number, number][], rect: Rect | null, ref: UvRef | null, clear?: boolean };
 export type PartKind = "group" | "cube" | "mesh";
 export type Part = { id: string, name: string, parent: number, kind: PartKind };
 export type Geometry = { slots: Slot[], pos: number[], uv: number[], triSlot: number[], triFace: number[], faces: FaceInfo[], parts: Part[] };
@@ -31,12 +32,18 @@ class Builder {
     faces: FaceInfo[] = [];
     parts: Part[] = [];
     part = -1;
+    partIds = new Map<string, number>();
+
+    findPart(id: string) {
+        return this.partIds.get(id) ?? -1;
+    }
 
     usePart(id: string, name: string, parent = -1, kind: PartKind = "cube") {
-        let i = this.parts.findIndex(p => p.id === id);
+        let i = this.findPart(id);
         if (i < 0) {
             this.parts.push({ id, name, parent, kind });
             i = this.parts.length - 1;
+            this.partIds.set(id, i);
         }
         this.part = i;
         return i;
@@ -73,7 +80,7 @@ class Builder {
     }
 
     done(): Geometry {
-        if (!this.pos.length) throw new EmptyModel("The model has no faces.");
+        if (!this.pos.length) throw new EmptyModel(L("The model has no faces."));
         return { slots: this.slots, pos: this.pos, uv: this.uv, triSlot: this.triSlot, triFace: this.triFace, faces: this.faces, parts: this.parts };
     }
 }
@@ -134,19 +141,101 @@ function defaultUv(face: Face, a: V3, b: V3): [number, number, number, number] {
     }
 }
 
-function parentCube(j: any) {
-    const parent = typeof j.parent === "string" ? j.parent.replace(/^minecraft:/, "") : "";
-    const name = parent.replace(/^block\//, "");
-    if (!parent.startsWith("block/") || !CUBE_PARENTS[name]) return null;
+function cubeElements(id: string) {
+    const name = id.replace(/^minecraft:block\//, "");
+    if (!id.startsWith("minecraft:block/") || !CUBE_PARENTS[name]) return null;
     const faces: Record<string, unknown> = {};
     for (const f of FACES) faces[f] = { texture: CUBE_PARENTS[name][f] };
     return [{ from: [0, 0, 0], to: [16, 16, 16], faces }];
 }
 
+const parentModels = new Map<string, any>();
+const parentListeners = new Set<() => void>();
+let parentSeq = 0;
+export const SPRITE_PARENTS = new Set(["minecraft:item/generated", "minecraft:builtin/generated", "minecraft:item/handheld"]);
+
+export class MissingParent extends Error {
+    constructor(readonly id: string) {
+        super(L("Parent model \"{id}\" was not found.", { id }));
+    }
+}
+
+export function parentId(ref: unknown) {
+    if (typeof ref !== "string") return null;
+    const m = /^(?:([a-z0-9_.-]+):)?([a-z0-9_./-]+)$/.exec(ref.trim());
+    return m ? (m[1] ?? "minecraft") + ":" + m[2] : null;
+}
+
+export function hasParentModel(id: string) {
+    return parentModels.has(id);
+}
+
+export function getParentModel(id: string) {
+    return parentModels.get(id);
+}
+
+export function addParentModels(list: [string, unknown][]) {
+    let added = 0;
+    for (const [id, j] of list) {
+        if (!j || typeof j !== "object" || parentModels.has(id)) continue;
+        parentModels.set(id, j);
+        added++;
+    }
+    if (!added) return;
+    parentSeq++;
+    for (const f of parentListeners) f();
+}
+
+export function parentModelVersion() {
+    return parentSeq;
+}
+
+export function onParentModels(f: () => void) {
+    parentListeners.add(f);
+    return () => { parentListeners.delete(f); };
+}
+
+export function inheritModel(j: any) {
+    const chain: any[] = [j];
+    let sprite = false, missing: string | null = null, cur = j;
+    const seen = new Set<string>();
+    for (;;) {
+        const id = parentId(cur?.parent);
+        if (!id || seen.has(id) || seen.size >= 32) break;
+        seen.add(id);
+        if (SPRITE_PARENTS.has(id)) {
+            sprite = true;
+            break;
+        }
+        if (id.startsWith("minecraft:builtin/")) break;
+        const p = parentModels.get(id);
+        if (!p) {
+            missing = id;
+            break;
+        }
+        chain.push(p);
+        cur = p;
+    }
+    const textures: Record<string, string> = {};
+    for (let i = chain.length - 1; i >= 0; i--) {
+        const t = chain[i]?.textures;
+        if (t && typeof t === "object") for (const [k, v] of Object.entries(t)) if (typeof v === "string") textures[k] = v;
+    }
+    let elements: any[] | undefined = chain.find(c => Array.isArray(c?.elements))?.elements;
+    if (!elements && missing) {
+        const cube = cubeElements(missing);
+        if (cube) {
+            elements = cube;
+            missing = null;
+        }
+    }
+    return { elements, textures, sprite: !elements && sprite, missing: elements ? null : missing };
+}
+
 function javaModel(j: any): Geometry {
-    const textures: Record<string, string> = typeof j.textures === "object" && j.textures ? { ...j.textures } : {};
-    let elements: any[] | undefined = Array.isArray(j.elements) ? j.elements : undefined;
-    const parent = typeof j.parent === "string" ? j.parent.replace(/^minecraft:/, "") : "";
+    const inherited = inheritModel(j);
+    const textures = inherited.textures;
+    const elements = inherited.elements;
     const b = new Builder();
     const resolve = (ref: string) => {
         let v = ref, guard = 0;
@@ -167,18 +256,15 @@ function javaModel(j: any): Geometry {
         }));
     };
     if (!elements) {
-        const cube = parentCube(j);
-        if (cube) {
-            elements = cube;
-        } else if (parent === "item/generated" || parent === "builtin/generated" || parent === "item/handheld") {
+        if (inherited.sprite) {
             b.usePart("sprite", "Sprite");
             const s = slotOf("#layer0");
             b.quad(s, corners("south", [0, 0, 7.5], [16, 16, 8.5]), uvCorners([0, 0, 1, 1]), { dir: "south", rect: null, ref: null });
             b.quad(s, corners("north", [0, 0, 7.5], [16, 16, 8.5]), uvCorners([1, 0, 0, 1]), { dir: "north", rect: null, ref: null });
             return b.done();
-        } else {
-            throw new Error(parent ? `Parent "${j.parent}" is not supported.` : "The model has no elements.");
         }
+        if (inherited.missing) throw new MissingParent(inherited.missing);
+        throw new Error(typeof j.parent === "string" ? L("Parent \"{id}\" is not supported.", { id: j.parent }) : L("The model has no elements."));
     }
     const owner = new Map<number, number>();
     const walk = (list: unknown, parent: number, path: string, depth: number) => {
@@ -253,8 +339,17 @@ function bedrockGeo(j: any) {
         tw = num(geo?.texturewidth, 64);
         th = num(geo?.textureheight, 64);
     }
-    if (!geo) throw new Error("No geometry found.");
+    if (!geo) throw new Error(L("No geometry found."));
     return { geo, tw, th };
+}
+
+export const BONE_SLOT = "vmrm:slot";
+export const SLOT_SIZES = "vmrm:slots";
+
+function boneTexture(geo: any, bn: any, tw: number, th: number) {
+    const key = typeof bn?.[BONE_SLOT] === "string" ? bn[BONE_SLOT] : "";
+    const size = key ? geo?.description?.[SLOT_SIZES]?.[key] : null;
+    return Array.isArray(size) && size.length >= 2 ? { key, tw: num(size[0], tw) || tw, th: num(size[1], th) || th } : { key: "texture", tw, th };
 }
 
 function bedrockModel(j: any): Geometry {
@@ -271,17 +366,20 @@ function bedrockModel(j: any): Geometry {
         return m;
     };
     const b = new Builder();
-    const s = b.slot("texture", () => ({ label: "Texture", ref: null, w: Math.min(1024, tw), h: Math.min(1024, th) }));
+    const fit = Math.min(1, 1024 / Math.max(tw, th));
+    const s = b.slot("texture", () => ({ label: "Texture", ref: null, w: Math.max(1, Math.round(tw * fit)), h: Math.max(1, Math.round(th * fit)) }));
     const partOf = (bn: any, depth = 0): number => {
         const parent = bn.parent && byName.get(bn.parent);
         const pi = parent && depth < 64 ? partOf(parent, depth + 1) : -1;
         const id = "b:" + String(bn.name);
-        const existing = b.parts.findIndex(p => p.id === id);
+        const existing = b.findPart(id);
         return existing >= 0 ? existing : (b.usePart(id, String(bn.name ?? "bone"), pi, "group"), b.parts.length - 1);
     };
     bones.forEach((bn, bi) => {
         const bm = world(bn);
         const bonePart = partOf(bn);
+        const bt = boneTexture(geo, bn, tw, th);
+        const slot = bt.key === "texture" ? s : b.slot(bt.key, () => ({ label: bt.key[0].toUpperCase() + bt.key.slice(1), ref: null, w: Math.max(1, Math.round(bt.tw)), h: Math.max(1, Math.round(bt.th)) }));
         (Array.isArray(bn.cubes) ? bn.cubes : []).forEach((cube: any, ci: number) => {
             b.usePart("b:" + String(bn.name) + "#" + ci, String(bn.name ?? "cube"), bonePart);
             const o = vec(cube.origin), size = vec(cube.size), inf = num(cube.inflate);
@@ -309,9 +407,10 @@ function bedrockModel(j: any): Geometry {
             for (const f of FACES) {
                 const r = rects[f];
                 if (!r) continue;
-                const rect: Rect = [r[0] / tw, r[1] / th, r[2] / tw, r[3] / th];
-                b.quad(s, corners(f, from, to).map(p => apply(m, p)), uvCorners(rect), {
-                    dir: f, rect, ref: box ? { kind: "box", bone: bi, cube: ci } : { kind: "bface", bone: bi, cube: ci, face: f }
+                const rect: Rect = [r[0] / bt.tw, r[1] / bt.th, r[2] / bt.tw, r[3] / bt.th];
+                b.quad(slot, corners(f, from, to).map(p => apply(m, p)), uvCorners(rect), {
+                    dir: f, rect, ref: box ? { kind: "box", bone: bi, cube: ci } : { kind: "bface", bone: bi, cube: ci, face: f },
+                    ...(inf > 0 ? { clear: true } : {})
                 });
             }
         });
@@ -390,9 +489,9 @@ function compact(j: unknown) {
 
 function javaElements(j: any) {
     if (!Array.isArray(j.elements)) {
-        const cube = parentCube(j);
-        if (!cube) return null;
-        j.elements = cube;
+        const from = inheritModel(j).elements;
+        if (!from) return null;
+        j.elements = structuredClone(from);
     }
     return j.elements as any[];
 }
@@ -406,8 +505,13 @@ function bedrockCube(j: any, bone: number, cube: number) {
     return bedrockGeo(j).geo.bones?.[bone]?.cubes?.[cube];
 }
 
+function boneSize(j: any, bone: number) {
+    const { geo, tw, th } = bedrockGeo(j);
+    return boneTexture(geo, geo.bones?.[bone], tw, th);
+}
+
 function writeBedrockRect(j: any, ref: Extract<UvRef, { kind: "bface" }>, rect: Rect) {
-    const { tw, th } = bedrockGeo(j);
+    const { tw, th } = boneSize(j, ref.bone);
     const cube = bedrockCube(j, ref.bone, ref.cube);
     if (!cube?.uv?.[ref.face]) return;
     const r = [rect[0] * tw, rect[1] * th, rect[2] * tw, rect[3] * th];
@@ -449,7 +553,7 @@ export function editUv(format: ModelFormat, source: string, edits: UvEdit[]): st
             const key = ref.bone + ":" + ref.cube;
             if (boxes.has(key)) continue;
             boxes.add(key);
-            const { tw, th } = bedrockGeo(j);
+            const { tw, th } = boneSize(j, ref.bone);
             const cube = bedrockCube(j, ref.bone, ref.cube);
             if (cube && Array.isArray(cube.uv)) cube.uv = [round(cube.uv[0] + (e.du ?? 0) * tw), round(cube.uv[1] + (e.dv ?? 0) * th)];
         }

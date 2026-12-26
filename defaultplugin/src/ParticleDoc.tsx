@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { DocumentProps, MinecraftJar } from "vmrm-sdk";
 import { api, history } from "./runtime";
 import { nextSeq } from "./texture";
@@ -10,13 +11,15 @@ import { Section, small } from "./section";
 import { ParticlePreview, type Sprite } from "./ParticlePreview";
 import { vanillaRunner } from "./particleSim";
 import {
-    COLOR_PARTICLES, commandText, mcVersion, modernSyntax, newEmitter, PARTICLE_PREFIX, particleFile, SHAPES, supportsTransition, UNSUPPORTED, uid,
+    COLOR_PARTICLES, colorFromOffset, commandText, legacyCommand, legacyParticle, mcVersion, modernSyntax, newEmitter, PARTICLE_PREFIX, particleFile, SHAPES, supportsTransition, UNSUPPORTED, uid,
     type Axis, type CommandEntry, type Emitter, type LookEntry, type ParticleEntry, type Shape, type V3
 } from "./particles";
 import type { PackData } from "./pack";
 import { SpecDoc } from "./SpecDoc";
 import { Popover } from "./panels";
-import { cycle, KeyActions } from "./actions";
+import { FxDoc } from "./FxDoc";
+import { cycle, docQuery, KeyActions } from "./actions";
+import { L } from "./i18n";
 
 type P = DocumentProps<PackData>;
 type Defs = Record<string, string[]>;
@@ -45,6 +48,10 @@ function defsOf(jar: string) {
 
 export function pickJar(all: MinecraftJar[], version: string) {
     const list = all.filter(j => !j.mod);
+    if (legacyCommand(version)) {
+        const modern = list.filter(j => versionKey(j.version) >= versionKey("1.14")).sort((a, b) => versionKey(a.version) - versionKey(b.version));
+        if (modern.length) return modern[0];
+    }
     return list.find(j => j.version === version) ?? list.find(j => mcVersion(j.version) === mcVersion(version))
         ?? list.find(j => modernSyntax(j.version) === modernSyntax(version)) ?? list[0] ?? null;
 }
@@ -131,7 +138,7 @@ const select: React.CSSProperties = { flex: 1, minWidth: 0, height: 22, backgrou
 function Row({ label, children }: { label: string, children: React.ReactNode }) {
     return (
         <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "3px 8px" }}>
-            <span className="dim" style={{ width: 52, flexShrink: 0, fontSize: 11 }}>{label}</span>
+            <span className="dim" title={label} style={{ width: 52, flexShrink: 0, fontSize: 11, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
             {children}
         </div>
     );
@@ -159,56 +166,58 @@ function Vec({ value, onChange, data }: { value: V3, onChange: (v: V3) => void, 
 }
 
 function Props({ e, set, particles, version, lookOnly }: { e: Emitter, set: (patch: Partial<Emitter>, key: string) => void, particles: string[], version: string | null, lookOnly?: boolean }) {
-    const colored = COLOR_PARTICLES.includes(e.particle) && (e.particle !== "entity_effect" || !version || modernSyntax(version));
+    const legacy = !!version && legacyCommand(version);
+    const colored = COLOR_PARTICLES.includes(e.particle) && (e.particle !== "entity_effect" || !version || modernSyntax(version) || legacy);
+    const offsetColor = !!version && colorFromOffset(e, version);
     return (
         <div style={{ padding: "4px 0" }} data-emitter-props>
             {!lookOnly && (
-                <Row label="Particle">
+                <Row label={L("Particle")}>
                     <select style={select} value={e.particle} data-field="particle" onChange={ev => set({ particle: ev.target.value, name: ev.target.value }, "")}>
                         {[...new Set([e.particle, ...particles])].map(p => <option key={p} value={p}>{p}</option>)}
                     </select>
                 </Row>
             )}
             {!lookOnly && (
-                <Row label="Shape">
+                <Row label={L("Shape")}>
                     <select style={select} value={e.shape} data-field="shape" onChange={ev => set({ shape: ev.target.value as Shape }, "")}>
                         {SHAPES.map(s => <option key={s} value={s}>{s}</option>)}
                     </select>
                     {e.shape !== "point" && e.shape !== "sphere" && (
-                        <select style={{ ...select, flex: "0 0 44px" }} value={e.axis} title="Axis" data-field="axis" onChange={ev => set({ axis: ev.target.value as Axis }, "")}>
+                        <select style={{ ...select, flex: "0 0 44px" }} value={e.axis} title={L("Axis")} data-field="axis" onChange={ev => set({ axis: ev.target.value as Axis }, "")}>
                             {["x", "y", "z"].map(a => <option key={a} value={a}>{a}</option>)}
                         </select>
                     )}
                 </Row>
             )}
             {!lookOnly && e.shape !== "point" && (
-                <Row label="Points"><Num value={e.points} step={1} min={1} data="points" onChange={v => set({ points: Math.round(v) }, "points")} /></Row>
+                <Row label={L("Points")}><Num value={e.points} step={1} min={1} data="points" onChange={v => set({ points: Math.round(v) }, "points")} /></Row>
             )}
             {!lookOnly && (e.shape === "circle" || e.shape === "sphere" || e.shape === "helix") && (
-                <Row label="Radius"><Num value={e.radius} min={0} data="radius" onChange={v => set({ radius: v }, "radius")} /></Row>
+                <Row label={L("Radius")}><Num value={e.radius} min={0} data="radius" onChange={v => set({ radius: v }, "radius")} /></Row>
             )}
-            {!lookOnly && e.shape === "line" && <Row label="Length"><Num value={e.length} data="length" onChange={v => set({ length: v }, "length")} /></Row>}
+            {!lookOnly && e.shape === "line" && <Row label={L("Length")}><Num value={e.length} data="length" onChange={v => set({ length: v }, "length")} /></Row>}
             {!lookOnly && e.shape === "helix" && (
                 <>
-                    <Row label="Height"><Num value={e.height} data="height" onChange={v => set({ height: v }, "height")} /></Row>
-                    <Row label="Turns"><Num value={e.turns} data="turns" onChange={v => set({ turns: v }, "turns")} /></Row>
+                    <Row label={L("Height")}><Num value={e.height} data="height" onChange={v => set({ height: v }, "height")} /></Row>
+                    <Row label={L("Turns")}><Num value={e.turns} data="turns" onChange={v => set({ turns: v }, "turns")} /></Row>
                 </>
             )}
-            {!lookOnly && <Row label="Offset"><Vec value={e.offset} data="offset" onChange={v => set({ offset: v }, "offset")} /></Row>}
-            <Row label="Delta"><Vec value={e.delta} data="delta" onChange={v => set({ delta: v }, "delta")} /></Row>
-            <Row label="Speed"><Num value={e.speed} min={0} step={.01} data="speed" onChange={v => set({ speed: v }, "speed")} /></Row>
-            <Row label="Count"><Num value={e.count} min={0} step={1} data="count" onChange={v => set({ count: Math.round(v) }, "count")} /></Row>
+            {!lookOnly && <Row label={L("Offset")}><Vec value={e.offset} data="offset" onChange={v => set({ offset: v }, "offset")} /></Row>}
+            {!offsetColor && <Row label={L("Delta")}><Vec value={e.delta} data="delta" onChange={v => set({ delta: v }, "delta")} /></Row>}
+            {!offsetColor && <Row label={L("Speed")}><Num value={e.speed} min={0} step={.01} data="speed" onChange={v => set({ speed: v }, "speed")} /></Row>}
+            {!offsetColor && <Row label={L("Count")}><Num value={e.count} min={0} step={1} data="count" onChange={v => set({ count: Math.round(v) }, "count")} /></Row>}
             {colored && (
-                <Row label="Color">
+                <Row label={L("Color")}>
                     <input type="color" value={e.color} data-field="color" onChange={ev => set({ color: ev.target.value }, "color")} style={{ width: 36, height: 22, padding: 0, border: "1px solid var(--primaryBorder)", background: "none" }} />
                     {e.particle === "dust_color_transition" && (
-                        <input type="color" value={e.color2} title="To" data-field="color2" onChange={ev => set({ color2: ev.target.value }, "color2")} style={{ width: 36, height: 22, padding: 0, border: "1px solid var(--primaryBorder)", background: "none" }} />
+                        <input type="color" value={e.color2} title={L("To")} data-field="color2" onChange={ev => set({ color2: ev.target.value }, "color2")} style={{ width: 36, height: 22, padding: 0, border: "1px solid var(--primaryBorder)", background: "none" }} />
                     )}
-                    {e.particle !== "entity_effect" && <Num value={e.scale} min={.01} data="scale" onChange={v => set({ scale: v }, "scale")} />}
+                    {e.particle !== "entity_effect" && !legacy && <Num value={e.scale} min={.01} data="scale" onChange={v => set({ scale: v }, "scale")} />}
                 </Row>
             )}
             {!lookOnly && (
-                <Row label="Force">
+                <Row label={L("Force")}>
                     <div data-field="force" onClick={() => set({ force: !e.force }, "")} style={{ cursor: "pointer", display: "flex" }}>
                         <Icon name={e.force ? "check" : "selRect"} size={12} color={e.force ? "var(--stressText)" : "var(--darkText)"} />
                     </div>
@@ -218,8 +227,12 @@ function Props({ e, set, particles, version, lookOnly }: { e: Emitter, set: (pat
     );
 }
 
+export const BarSlot = createContext<HTMLElement | null>(null);
+
 export function Bar({ children }: { children: React.ReactNode }) {
-    return <div style={{ display: "flex", alignItems: "center", gap: 2, height: 34, padding: "0 6px", borderBottom: "1px solid var(--subBorder)", flexShrink: 0 }}>{children}</div>;
+    const slot = useContext(BarSlot);
+    const bar = <div data-doc-bar style={{ display: "flex", alignItems: "center", gap: 2, height: 34, padding: "0 6px", borderBottom: "1px solid var(--subBorder)", flexShrink: 0 }}>{children}</div>;
+    return slot ? createPortal(bar, slot) : bar;
 }
 
 export function Deleter({ onDelete }: { onDelete: () => void }) {
@@ -232,7 +245,7 @@ export function Deleter({ onDelete }: { onDelete: () => void }) {
     const click = () => armed ? onDelete() : setArmed(true);
     return <>
         <KeyActions map={{ "particle.delete": click }} />
-        <IconButton name={armed ? "check" : "trash"} title="Delete" danger={armed} data="particle-delete" onClick={click} />
+        <IconButton name={armed ? "check" : "trash"} title={L("Delete")} danger={armed} data="particle-delete" onClick={click} />
     </>;
 }
 
@@ -245,7 +258,8 @@ function CommandDoc({ props, entry }: { props: P, entry: CommandEntry }) {
     const sprites = useVanillaSprites(jar, defs, entry.emitters.map(e => e.particle));
     const runner = useVanillaRunner(entry.emitters, entry.interval);
     const text = useMemo(() => commandText(entry), [entry]);
-    const particles = useMemo(() => Object.keys(defs ?? {}).filter(p => !UNSUPPORTED.has(p) && (p !== "dust_color_transition" || supportsTransition(entry.version))).sort(), [defs, entry.version]);
+    const particles = useMemo(() => Object.keys(defs ?? {}).filter(p => !UNSUPPORTED.has(p) && (p !== "dust_color_transition" || supportsTransition(entry.version))
+        && (!legacyCommand(entry.version) || legacyParticle(p))).sort(), [defs, entry.version]);
     const cur = entry.emitters.find(e => e.id === selected) ?? null;
     const lines = text.trim() ? text.trim().split("\n").length : 0;
 
@@ -312,40 +326,40 @@ function CommandDoc({ props, entry }: { props: P, entry: CommandEntry }) {
                 <input className="textInput" value={entry.name} spellCheck={false} data-field="particle-name" style={{ width: 160, height: 24, marginLeft: 4 }}
                     onChange={e => update({ ...entry, name: e.target.value.toLowerCase().replace(/[^a-z0-9_.-]/g, "_") }, "name")} />
                 <span className="dim small" style={{ padding: "0 2px 0 6px" }}>.mcfunction</span>
-                <select style={{ ...select, flex: "0 0 auto", marginLeft: 10 }} value={entry.version} title="Minecraft Version" data-field="particle-version"
+                <select style={{ ...select, flex: "0 0 auto", marginLeft: 10 }} value={entry.version} title={L("Minecraft Version")} data-field="particle-version"
                     onChange={e => update({ ...entry, version: e.target.value })}>
                     {versions.map(v => <option key={v} value={v}>{v}</option>)}
                 </select>
-                <span className="dim small" style={{ padding: "0 4px" }} data-syntax>{modernSyntax(entry.version) ? "1.20.5+" : "≤1.20.4"}</span>
-                <div title="Interval (ticks)" style={{ display: "flex", alignItems: "center", gap: 4, marginLeft: 8, width: 70 }}>
+                <span className="dim small" style={{ padding: "0 4px" }} data-syntax>{legacyCommand(entry.version) ? "1.12" : modernSyntax(entry.version) ? "1.20.5+" : "≤1.20.4"}</span>
+                <div title={L("Interval (ticks)")} style={{ display: "flex", alignItems: "center", gap: 4, marginLeft: 8, width: 70 }}>
                     <Icon name="clock" size={11} color="var(--darkText)" />
                     <Num value={entry.interval} min={1} step={1} data="particle-interval" onChange={v => update({ ...entry, interval: Math.max(1, Math.round(v)) }, "interval")} />
                 </div>
                 <div style={{ flex: 1 }} />
-                <IconButton name="undo" title="Restart" data="particle-restart" onClick={() => setRestart(r => r + 1)} />
-                <IconButton name={copied ? "check" : "copy"} title="Copy" data="particle-copy" onClick={copy} />
-                <IconButton name="fileExport" title="Save .mcfunction" data="particle-save" onClick={save} />
+                <IconButton name="undo" title={L("Restart")} data="particle-restart" onClick={() => setRestart(r => r + 1)} />
+                <IconButton name={copied ? "check" : "copy"} title={L("Copy")} data="particle-copy" onClick={copy} />
+                <IconButton name="fileExport" title={L("Save .mcfunction")} data="particle-save" onClick={save} />
                 <Deleter onDelete={deleteEntry} />
             </Bar>
             <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
                 <div style={{ flex: 1, minWidth: 0, position: "relative", overflow: "hidden" }}>
                     <ParticlePreview runner={runner} sprites={sprites} restart={restart} />
-                    {!jar && list && <div className="centerMessage" style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>Minecraft jar was not found.</div>}
-                    <span className="dim small" title="Approximate motion" style={{ position: "absolute", left: 8, bottom: 6, pointerEvents: "none" }}>≈ {jar?.version ?? ""}</span>
+                    {!jar && list && <div className="centerMessage" style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>{L("Minecraft jar was not found.")}</div>}
+                    <span className="dim small" title={L("Approximate motion")} style={{ position: "absolute", left: 8, bottom: 6, pointerEvents: "none" }}>≈ {jar?.version ?? ""}</span>
                 </div>
                 <div style={{ width: 270, flexShrink: 0, borderLeft: "1px solid var(--subBorder)", display: "flex", flexDirection: "column", minHeight: 0 }}>
-                    <Section data="particle-emitters" title="Emitters" icon="burst" collapsed={false} toggle={() => { }} vertical
-                        actions={<>{small("plus", "Add", add, { data: "emitter-add" })}{small("clone", "Duplicate", duplicate, { disabled: !cur, data: "emitter-dup" })}{small("trash", "Delete", remove, { disabled: !cur, data: "emitter-delete" })}</>}>
+                    <Section data="particle-emitters" title={L("Emitters")} icon="burst" collapsed={false} toggle={() => { }} vertical
+                        actions={<>{small("plus", L("Add"), add, { data: "emitter-add" })}{small("clone", L("Duplicate"), duplicate, { disabled: !cur, data: "emitter-dup" })}{small("trash", L("Delete"), remove, { disabled: !cur, data: "emitter-delete" })}</>}>
                         {entry.emitters.map(e => {
                             const on = e.id === selected;
                             return (
                                 <div key={e.id} data-emitter={e.name} onClick={() => setSelected(e.id)} style={{
                                     display: "flex", alignItems: "center", height: 22, paddingLeft: 8, cursor: "pointer",
-                                    backgroundColor: on ? "var(--chosenWindowButtonBackground)" : "transparent"
+                                    backgroundColor: on ? "var(--glass-chosen)" : "transparent"
                                 }}>
                                     <Icon name="burst" size={10} color={on ? "var(--stressText)" : "var(--darkText)"} />
                                     <span style={{ flex: 1, minWidth: 0, paddingLeft: 6, fontSize: 12, fontWeight: 100, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", color: on ? "var(--stressText)" : undefined, opacity: e.hidden ? .45 : 1 }}>{e.name}</span>
-                                    <div data-action="emitter-visible" title={e.hidden ? "Show" : "Hide"} onClick={ev => { ev.stopPropagation(); setEmitter(e.id, { hidden: !e.hidden }, ""); }}
+                                    <div data-action="emitter-visible" title={e.hidden ? L("Show") : L("Hide")} onClick={ev => { ev.stopPropagation(); setEmitter(e.id, { hidden: !e.hidden }, ""); }}
                                         style={{ width: 26, height: 22, display: "flex", alignItems: "center", justifyContent: "center" }}>
                                         <Icon name={e.hidden ? "eyeOff" : "eye"} size={11} color={on ? "var(--stressText)" : "var(--darkText)"} />
                                     </div>
@@ -444,33 +458,33 @@ function LookDoc({ props, entry }: { props: P, entry: LookEntry }) {
                 </select>
                 <span className="dim small" style={{ padding: "0 4px" }}>.json</span>
                 <div style={{ flex: 1 }} />
-                <IconButton name="undo" title="Restart" data="particle-restart" onClick={() => setRestart(r => r + 1)} />
-                <IconButton name="down" title="Copy Vanilla Sprites" disabled={!jar || !(defs?.[entry.name]?.length)} data="look-vanilla" onClick={copyVanilla} />
+                <IconButton name="undo" title={L("Restart")} data="particle-restart" onClick={() => setRestart(r => r + 1)} />
+                <IconButton name="down" title={L("Copy Vanilla Sprites")} disabled={!jar || !(defs?.[entry.name]?.length)} data="look-vanilla" onClick={copyVanilla} />
                 <SpritePicker data={data} exclude={entry.textures} onPick={t => { rememberParticle(project.id, entry); attachSprite(props, entry.id, t); }} />
-                <IconButton name="plus" title="New Sprite" data="look-add" onClick={addBlank} />
+                <IconButton name="plus" title={L("New Sprite")} data="look-add" onClick={addBlank} />
                 <Deleter onDelete={deleteEntry} />
             </Bar>
             <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
                 <div style={{ flex: 1, minWidth: 0, position: "relative", overflow: "hidden" }}>
                     <ParticlePreview runner={runner} sprites={sprites} restart={restart} />
-                    <span className="dim small" title="Approximate motion" style={{ position: "absolute", left: 8, bottom: 6, pointerEvents: "none" }}>≈ {own.length ? "" : "vanilla"}</span>
+                    <span className="dim small" title={L("Approximate motion")} style={{ position: "absolute", left: 8, bottom: 6, pointerEvents: "none" }}>≈ {own.length ? "" : "vanilla"}</span>
                 </div>
                 <div style={{ width: 250, flexShrink: 0, borderLeft: "1px solid var(--subBorder)", display: "flex", flexDirection: "column", minHeight: 0 }}>
-                    <Section data="look-sprites" title="Sprites" icon="image" collapsed={false} toggle={() => { }} vertical grow>
+                    <Section data="look-sprites" title={L("Sprites")} icon="image" collapsed={false} toggle={() => { }} vertical grow>
                         {frames.map((t, i) => (
                             <div key={t.id} data-sprite={t.path} onDoubleClick={() => open(t.id)} title={t.path}
                                 style={{ display: "flex", alignItems: "center", height: 28, padding: "0 4px 0 8px", gap: 6 }}>
                                 <span className="dim" style={{ width: 14, fontSize: 10 }}>{i}</span>
                                 <SpriteThumb t={t} />
                                 <span style={{ flex: 1, minWidth: 0, fontSize: 12, fontWeight: 100, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", color: t.path.startsWith("particle/") ? undefined : "var(--danger)" }}>{t.path.replace(/^particle\//, "")}</span>
-                                {small("pen", "Open", () => open(t.id), { data: "sprite-open" })}
-                                {small("up", "Up", () => move(i, -1), { disabled: i === 0, data: "sprite-up" })}
-                                {small("down", "Down", () => move(i, 1), { disabled: i === frames.length - 1, data: "sprite-down" })}
-                                {small("xmark", "Remove", () => update({ ...entry, textures: entry.textures.filter(x => x !== t.id) }), { data: "sprite-remove" })}
+                                {small("pen", L("Open"), () => open(t.id), { data: "sprite-open" })}
+                                {small("up", L("Up"), () => move(i, -1), { disabled: i === 0, data: "sprite-up" })}
+                                {small("down", L("Down"), () => move(i, 1), { disabled: i === frames.length - 1, data: "sprite-down" })}
+                                {small("xmark", L("Remove"), () => update({ ...entry, textures: entry.textures.filter(x => x !== t.id) }), { data: "sprite-remove" })}
                             </div>
                         ))}
                     </Section>
-                    <Section data="look-preview" title="Preview" icon="burst" collapsed={false} toggle={() => { }} vertical>
+                    <Section data="look-preview" title={L("Preview")} icon="burst" collapsed={false} toggle={() => { }} vertical>
                         <Props e={emitter} lookOnly particles={[]} version={data.version} set={(patch, key) => update({ ...entry, preview: { ...entry.preview, ...patch } }, key)} />
                     </Section>
                 </div>
@@ -481,7 +495,7 @@ function LookDoc({ props, entry }: { props: P, entry: LookEntry }) {
 
 export function attachSprite(props: P, entryId: string, t: Texture) {
     const { data, setData } = props;
-    const add = (id: string) => (list: PackData["particles"]) => (list ?? []).map(p => p.id === entryId && p.kind !== "command" ? { ...p, textures: [...p.textures, id] } : p);
+    const add = (id: string) => (list: PackData["particles"]) => (list ?? []).map(p => p.id === entryId && p.kind !== "command" && p.kind !== "fx" ? { ...p, textures: [...p.textures, id] } : p);
     if (t.path.startsWith("particle/")) {
         setData(d => ({ ...d, particles: add(t.id)(d.particles) }));
         return;
@@ -503,9 +517,9 @@ export function SpritePicker({ data, exclude, onPick }: { data: PackData, exclud
         .sort((a, b) => Number(inParticle(b)) - Number(inParticle(a)) || a.path.localeCompare(b.path));
     return (
         <>
-            <KeyActions map={{ "look.pickSprite": { run: () => setAt(at ? null : (document.querySelector('[data-action="sprite-existing"]') as HTMLElement | null)?.getBoundingClientRect() ?? new DOMRect(200, 120, 0, 0)), enabled: () => data.textures.length > 0 } }} />
+            <KeyActions map={{ "look.pickSprite": { run: () => setAt(at ? null : docQuery('[data-action="sprite-existing"]')?.getBoundingClientRect() ?? new DOMRect(200, 120, 0, 0)), enabled: () => data.textures.length > 0 } }} />
             <span style={{ display: "flex" }} onClick={e => setAt(at ? null : e.currentTarget.getBoundingClientRect())}>
-                <IconButton name="image" title="Add Texture" data="sprite-existing" disabled={!data.textures.length} />
+                <IconButton name="image" title={L("Add Texture")} data="sprite-existing" disabled={!data.textures.length} />
             </span>
             {at && (
                 <Popover anchor={at} onClose={() => { setAt(null); setQ(""); }} width={260}>
@@ -542,6 +556,7 @@ export function SpriteThumb({ t }: { t: Texture }) {
 
 export function ParticleDoc({ props, entry }: { props: P, entry: ParticleEntry }) {
     if (entry.kind === "spec") return <SpecDoc props={props} entry={entry} />;
+    if (entry.kind === "fx") return <FxDoc props={props} entry={entry} />;
     return entry.kind === "command" ? <CommandDoc props={props} entry={entry} /> : <LookDoc props={props} entry={entry} />;
 }
 

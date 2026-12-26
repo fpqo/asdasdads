@@ -4,6 +4,7 @@ import { api } from "./runtime";
 import { Icon, IconButton } from "./icons";
 import { small } from "./section";
 import type { PackData } from "./pack";
+import { L } from "./i18n";
 
 export const MODRINTH = "modrinth";
 
@@ -36,7 +37,7 @@ function Chip({ on, label, color, onClick, data }: { on: boolean, label: string,
         <div data-chip={data} onClick={onClick} style={{
             height: 22, display: "flex", alignItems: "center", gap: 5, padding: "0 8px", cursor: "pointer", fontSize: 11, whiteSpace: "nowrap",
             border: "1px solid " + (on ? "var(--stressText)" : "var(--subBorder)"),
-            backgroundColor: on ? "var(--chosenWindowButtonBackground)" : "transparent", color: on ? "var(--stressText)" : "var(--subText)"
+            backgroundColor: on ? "var(--glass-chosen)" : "transparent", color: on ? "var(--stressText)" : "var(--subText)"
         }}>
             {color && <span style={{ width: 6, height: 6, backgroundColor: color, flexShrink: 0 }} />}
             {label}
@@ -98,7 +99,7 @@ export function ModrinthDoc({ data }: DocumentProps<PackData>) {
     async function download(v: Version) {
         if (!project) return;
         const f = v.files.find(x => x.primary && x.filename.endsWith(".jar")) ?? v.files.find(x => x.filename.endsWith(".jar"));
-        if (!f) return api().notify("No jar in this version.", "error");
+        if (!f) return api().notify(L("No jar in this version."), "error");
         setBusy(v.id);
         try {
             await api().modrinth.download({ url: f.url, sha512: f.hashes.sha512, file: f.filename, project: project.id, title: project.title, version: v.version_number });
@@ -129,9 +130,9 @@ export function ModrinthDoc({ data }: DocumentProps<PackData>) {
         <div style={{ height: "100%", display: "flex", flexDirection: "column" }} data-modrinth>
             <div style={{ display: "flex", alignItems: "center", gap: 6, height: 38, padding: "0 10px", borderBottom: "1px solid var(--subBorder)", flexShrink: 0 }}>
                 <Icon name="box" size={13} color="var(--darkText)" />
-                <input className={"textInput" + (error ? " invalid" : "")} value={query} spellCheck={false} placeholder="ID / slug" title={error ?? "Project ID / Slug / URL"} data-field="modrinth-id"
+                <input className={"textInput" + (error ? " invalid" : "")} value={query} spellCheck={false} placeholder={L("ID / slug")} title={error ?? L("Project ID / Slug / URL")} data-field="modrinth-id"
                     style={{ width: 280, height: 26 }} onChange={e => setQuery(e.target.value)} onKeyDown={e => e.key === "Enter" && load(query)} />
-                <IconButton name="search" title="Open" data="modrinth-open" disabled={busy === "load"} onClick={() => load(query)} />
+                <IconButton name="search" title={L("Open")} data="modrinth-open" disabled={busy === "load"} onClick={() => load(query)} />
                 {busy === "load" && <span className="dim small">…</span>}
             </div>
             <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
@@ -143,12 +144,12 @@ export function ModrinthDoc({ data }: DocumentProps<PackData>) {
                                 <div style={{ fontSize: 17, fontWeight: 100, color: "var(--stressText)" }}>{project.title}</div>
                                 <div className="dim small" style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={project.description}>{project.description}</div>
                             </div>
-                            <div className="dim small" title="Downloads" style={{ display: "flex", alignItems: "center", gap: 4 }}><Icon name="down" size={10} color="var(--darkText)" />{count(project.downloads)}</div>
+                            <div className="dim small" title={L("Downloads")} style={{ display: "flex", alignItems: "center", gap: 4 }}><Icon name="down" size={10} color="var(--darkText)" />{count(project.downloads)}</div>
                         </div>
                     )}
                     {project && (
                         <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6, padding: "8px 14px", borderBottom: "1px solid var(--subBorder)", flexShrink: 0 }}>
-                            <select style={select} value={game} title="Game Version" data-field="modrinth-game" onChange={e => setGame(e.target.value)}>
+                            <select style={select} value={game} title={L("Game Version")} data-field="modrinth-game" onChange={e => setGame(e.target.value)}>
                                 <option value="">*</option>
                                 {games.map(g => <option key={g} value={g}>{g}</option>)}
                             </select>
@@ -184,9 +185,9 @@ export function ModrinthDoc({ data }: DocumentProps<PackData>) {
                     </div>
                 </div>
                 <div style={{ width: 260, flexShrink: 0, borderLeft: "1px solid var(--subBorder)", display: "flex", flexDirection: "column" }} data-modrinth-mods={mods.length}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, height: 26, padding: "0 6px", backgroundColor: "var(--subSubBackground)", borderBottom: "1px solid var(--subBorder)", flexShrink: 0 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, height: 26, padding: "0 6px", backgroundColor: "var(--glass-subsub)", borderBottom: "1px solid var(--subBorder)", flexShrink: 0 }}>
                         <Icon name="folder" size={11} color="var(--darkText)" />
-                        <span style={{ fontSize: 11, color: "var(--subText)" }}>Mods</span>
+                        <span style={{ fontSize: 11, color: "var(--subText)" }}>{L("Mods")}</span>
                     </div>
                     <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
                         {mods.map(m => (
@@ -195,7 +196,7 @@ export function ModrinthDoc({ data }: DocumentProps<PackData>) {
                                     <div style={{ fontSize: 12, fontWeight: 100, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{m.title}</div>
                                     <div className="dim" style={{ fontSize: 10, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{m.version}</div>
                                 </div>
-                                {small("trash", "Delete", () => remove(m), { data: "mod-remove" })}
+                                {small("trash", L("Delete"), () => remove(m), { data: "mod-remove" })}
                             </div>
                         ))}
                     </div>

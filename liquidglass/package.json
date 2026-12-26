@@ -1,0 +1,14 @@
+{
+  "name": "liquidglass",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vmrm-plugin build",
+    "deploy": "vmrm-plugin install",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@avenra/liquid-glass": "1.2.0"
+  }
+}

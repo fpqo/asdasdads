@@ -1,11 +1,14 @@
 import type { AssetSource } from "vmrm-sdk";
-import { addUserBrushes, brushJson, DEFAULT_PALETTES, parseBrushes, readUserBrushes, type BrushSetting, type PaletteGroup, type UserBrush } from "./brushes";
+import { addUserBrushes, brushJson, DEFAULT_PALETTES, NO_GROUPS, parseBrushes, readUserBrushes, type BrushGroups, type BrushSetting, type PaletteGroup, type UserBrush } from "./brushes";
+import { formatPalette, PALETTE_FORMATS, PALETTE_IMPORT_EXTS, readPaletteBytes } from "./palettes";
+import { uid } from "./layers";
 import { filePreview } from "./brushProject";
 import { svgs } from "./icons";
 import { api } from "./runtime";
+import { L } from "./i18n";
 
 function fileOf(u: UserBrush) {
-    const { id: _, ...f } = u;
+    const { id: _, pack: __, ...f } = u;
     return f;
 }
 
@@ -20,11 +23,13 @@ const brushSource: AssetSource = {
     title: "Brushes",
     icon: svgs.brush,
     async list() {
+        const groups = (await api().storage.get<BrushGroups>("brushGroups")) ?? NO_GROUPS;
+        const groupName = (id: string) => groups.groups.find(g => g.id === groups.of["user:" + id])?.name;
         return (await readUserBrushes()).map(u => {
             const f = fileOf(u);
-            const kind = f.script ? "Script" : typeof f.shape === "object" ? `${f.shape.w}×${f.shape.h}` : f.shape;
+            const kind = f.script ? L("Script") : typeof f.shape === "object" ? `${f.shape.w}×${f.shape.h}` : f.shape;
             return {
-                id: u.id, name: f.name, preview: filePreview(f), info: `${kind} · ${f.size ?? "-"}px · ${f.opacity ?? 100}%`,
+                id: u.id, name: f.name, preview: filePreview(f), info: `${kind} · ${f.size ?? "-"}px · ${f.opacity ?? 100}%`, group: u.pack ?? groupName(u.id) ?? "",
                 view: () => ({ preview: filePreview(f), text: brushJson(f) })
             };
         });
@@ -41,8 +46,10 @@ const brushSource: AssetSource = {
     async import() {
         const file = await api().files.openText({ filters: [{ name: "VMRM Brush", extensions: ["vmbrush", "vmbrushpack"] }] });
         if (!file) return 0;
-        const n = (await addUserBrushes(parseBrushes(file.text).brushes)).added;
-        api().notify(n ? `+${n}` : "No changes.");
+        const parsed = parseBrushes(file.text);
+        const pack = /\.vmbrushpack$/i.test(file.name) ? parsed.name || file.name.replace(/\.vmbrushpack$/i, "") : undefined;
+        const n = (await addUserBrushes(parsed.brushes, undefined, pack)).added;
+        api().notify(n ? `+${n}` : L("No changes."));
         return n;
     }
 };
@@ -61,6 +68,34 @@ const paletteSource: AssetSource = {
     async remove(id) {
         const list = (await api().storage.get<PaletteGroup[]>("palettes")) ?? DEFAULT_PALETTES;
         await api().storage.set("palettes", list.filter(p => p.id !== id));
+    },
+    async import() {
+        const path = await api().files.pickFile({ filters: [{ name: "Palette", extensions: PALETTE_IMPORT_EXTS }] });
+        if (!path) return 0;
+        const bytes = await api().files.readPicked(path);
+        if (!bytes) return 0;
+        const parsed = await readPaletteBytes(path.split(/[\\/]/).pop() ?? "palette", bytes);
+        if (!parsed.colors.length) {
+            api().notify(L("No colors found."), "error");
+            return 0;
+        }
+        const list = (await api().storage.get<PaletteGroup[]>("palettes")) ?? DEFAULT_PALETTES;
+        await api().storage.set("palettes", [...list, { id: uid(), name: parsed.name, colors: parsed.colors }]);
+        if (parsed.more) api().notify(L("Only the first 256 colors were saved."));
+        return 1;
+    },
+    exportFormats: PALETTE_FORMATS.map(f => ({ id: f.id, name: f.name })),
+    async export(id, format) {
+        const list = (await api().storage.get<PaletteGroup[]>("palettes")) ?? DEFAULT_PALETTES;
+        const p = list.find(x => x.id === id);
+        if (!p) return;
+        const f = PALETTE_FORMATS.find(x => x.id === format) ?? PALETTE_FORMATS[0];
+        const path = await api().files.saveFile({
+            defaultName: (p.name.replace(/[\\/:*?"<>|]+/g, "_").trim() || "palette") + "." + f.ext,
+            filters: [{ name: f.name, extensions: [f.ext] }],
+            data: formatPalette(f.id, p)
+        });
+        if (path) api().notify(path);
     }
 };
 

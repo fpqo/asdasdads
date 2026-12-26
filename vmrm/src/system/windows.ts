@@ -1,6 +1,8 @@
 import { getAllWebviewWindows, WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
+import { markOpened, showOpened } from "./recent";
 
 export const EVENTS = {
     projectsChanged: "vmrm:projects-changed",
@@ -70,6 +72,11 @@ export function panelLabel(projectId: string, panelId: string) {
     return "panel-" + projectId + "-" + panelId.replace(/[^A-Za-z0-9_-]/g, "_");
 }
 
+function windowBackground() {
+    const c = getComputedStyle(document.documentElement).getPropertyValue("--primaryBackground").trim();
+    return /^#[0-9a-f]{6}$/i.test(c) ? { backgroundColor: c } : {};
+}
+
 export async function openPanelWindow(projectId: string, panelId: string, title: string, size?: { width: number, height: number }) {
     const label = panelLabel(projectId, panelId);
     const existing = await WebviewWindow.getByLabel(label);
@@ -86,11 +93,38 @@ export async function openPanelWindow(projectId: string, panelId: string, title:
         minHeight: 160,
         decorations: false,
         resizable: true,
-        alwaysOnTop: true
+        alwaysOnTop: true,
+        visible: false,
+        ...windowBackground()
     });
-    await new Promise<void>((resolve, reject) => {
+    const shown = revealed(label);
+    await created(win);
+    await invoke("cloak_window", { label }).catch(() => { });
+    await shown;
+}
+
+function created(win: WebviewWindow) {
+    return new Promise<void>((resolve, reject) => {
         win.once("tauri://created", () => resolve());
         win.once("tauri://error", e => reject(new Error(String(e.payload))));
+    });
+}
+
+function revealed(label: string) {
+    return new Promise<void>(resolve => {
+        let done = false;
+        let stop: (() => void) | null = null;
+        const finish = () => {
+            if (done) return;
+            done = true;
+            stop?.();
+            resolve();
+        };
+        listen<string>("vmrm://revealed", e => { if (e.payload === label) finish(); }).then(u => {
+            if (done) u();
+            else stop = u;
+        }).catch(finish);
+        setTimeout(finish, 12000);
     });
 }
 
@@ -99,10 +133,20 @@ export async function destroyPanelWindow(projectId: string, panelId: string) {
     if (existing) await existing.destroy();
 }
 
-export async function openProjectWindow(project: { id: string, name: string }) {
+const opening = new Map<string, Promise<void>>();
+
+export function openProjectWindow(project: { id: string, name: string }) {
+    markOpened(project.id);
     const label = windowLabel(project.id);
+    const job = opening.get(label) ?? openProjectWindowNow(project, label).finally(() => opening.delete(label));
+    opening.set(label, job);
+    return job;
+}
+
+async function openProjectWindowNow(project: { id: string, name: string }, label: string) {
     const existing = await WebviewWindow.getByLabel(label);
     if (existing) {
+        existing.once("tauri://destroyed", () => showOpened(project.id)).catch(() => { });
         await existing.unminimize();
         await existing.setFocus();
         return;
@@ -115,13 +159,17 @@ export async function openProjectWindow(project: { id: string, name: string }) {
         minWidth: 800,
         minHeight: 600,
         decorations: false,
-        resizable: true
+        resizable: true,
+        visible: false,
+        ...windowBackground()
     });
-    await new Promise<void>((resolve, reject) => {
-        win.once("tauri://created", () => resolve());
-        win.once("tauri://error", e => reject(new Error(String(e.payload))));
-    });
+    win.once("tauri://destroyed", () => showOpened(project.id)).catch(() => { });
+    const shown = revealed(label);
+    await created(win);
+    await invoke("cloak_window", { label }).catch(() => { });
+    await shown;
     await hideStartWindow();
+    if (getCurrentWindow().label === START) showOpened(project.id);
 }
 
 export async function closeProjectWindow(projectId: string) {

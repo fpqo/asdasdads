@@ -21,12 +21,12 @@ function clean(items: MenuEntry[]) {
 export function ContextMenu({ state, onClose }: { state: MenuState, onClose: () => void }) {
     const root = useRef<HTMLDivElement>(null);
     const [pos, setPos] = useState<{ x: number, y: number } | null>(null);
+    const look = api().theme?.useLook("menu", { float: true, fill: "var(--subSubBackground)" }) ?? null;
 
     useLayoutEffect(() => {
         if (!state) return setPos(null);
         const el = root.current;
-        const r = el?.getBoundingClientRect();
-        const w = r?.width ?? 0, h = r?.height ?? 0;
+        const w = el?.offsetWidth ?? 0, h = el?.offsetHeight ?? 0;
         setPos({ x: Math.max(0, Math.min(state.x, window.innerWidth - w - 2)), y: Math.max(0, Math.min(state.y, window.innerHeight - h - 2)) });
     }, [state]);
 
@@ -46,8 +46,9 @@ export function ContextMenu({ state, onClose }: { state: MenuState, onClose: () 
 
     if (!state) return null;
     return createPortal(
-        <div ref={root} className="menuDrop contextMenu" data-context-menu onContextMenu={e => e.preventDefault()}
-            style={{ position: "fixed", left: pos?.x ?? state.x, top: pos?.y ?? state.y, visibility: pos ? "visible" : "hidden", zIndex: 1000 }}>
+        <div ref={root} className={"menuDrop contextMenu" + (look ? " " + look.className : "")} data-context-menu data-keep-focus onContextMenu={e => e.preventDefault()}
+            style={{ position: "fixed", left: pos?.x ?? state.x, top: pos?.y ?? state.y, visibility: pos ? "visible" : "hidden", zIndex: 1000, ...look?.style }}>
+            {look?.layers}
             {clean(state.items).map((item, i) => item.separator ? (
                 <div key={i} className="menuSeparator" />
             ) : (

@@ -10,6 +10,7 @@ import { activeLayer, DEFAULT_COLOR, findTexture, K, remember, updateTexture } f
 import { useContextMenu } from "./contextMenu";
 import { Icon, IconButton } from "./icons";
 import type { PackData } from "./pack";
+import { L } from "./i18n";
 
 type P = PanelProps<PackData>;
 type List = { textures: string[], animated: Set<string> };
@@ -106,7 +107,7 @@ const Thumb = memo(function Thumb({ jar, path, on, onClick, onMenu }: { jar: str
         <div ref={ref} title={path} data-vanilla={path} onClick={() => onClick(path)} onContextMenu={e => onMenu(e, path)} style={{
             width: 32, height: 32, flexShrink: 0, boxSizing: "border-box", overflow: "hidden",
             border: "1px solid " + (on ? "var(--stressText)" : "var(--subBorder)"),
-            backgroundColor: on ? "var(--chosenWindowButtonBackground)" : "transparent"
+            backgroundColor: on ? "var(--glass-chosen)" : "transparent"
         }}>
             {url && <img src={url} draggable={false} style={{ width: 30, height: 30, objectFit: "cover", objectPosition: "top", imageRendering: "pixelated", display: "block" }} />}
         </div>
@@ -144,7 +145,7 @@ function Preview({ jar, path, onPick, onMenu }: { jar: string, path: string, onP
         if (v & 255) onPick(valueToHex(v));
     }
     return (
-        <canvas ref={canvas} width={size.fw} height={size.fh} data-vanilla-preview title="Pick Color" onClick={click} onContextMenu={onMenu}
+        <canvas ref={canvas} width={size.fw} height={size.fh} data-vanilla-preview title={L("Pick Color")} onClick={click} onContextMenu={onMenu}
             style={{ width: "100%", maxWidth: 200, aspectRatio: `${size.fw} / ${size.fh}`, imageRendering: "pixelated", cursor: "crosshair", display: "block", margin: "0 auto",
                 backgroundColor: "#ffffff", backgroundImage: "conic-gradient(#cfcfcf 25%, transparent 0 50%, #cfcfcf 0 75%, transparent 0)", backgroundSize: "16px 16px" }} />
     );
@@ -210,7 +211,7 @@ export function Vanilla({ data, setData, open, shared, activeDoc, project }: P) 
     }
 
     function notice() {
-        api().notify(jar?.mod ? `Copied from ${jar.version}. Check the mod's license before redistributing.` : "Copied from Minecraft. Do not redistribute Mojang's textures.");
+        api().notify(jar?.mod ? `Copied from ${jar.version}. Check the mod's license before redistributing.` : L("Copied from Minecraft. Do not redistribute Mojang's textures."));
     }
 
     async function toLayer(path = selected) {
@@ -237,11 +238,11 @@ export function Vanilla({ data, setData, open, shared, activeDoc, project }: P) 
     function thumbMenu(e: React.MouseEvent, path: string) {
         setSelected(path);
         ctx.open(e, [
-            { label: "Copy To Project", run: () => copy(path) },
-            { label: "Add To Layer", disabled: !findTexture(data, activeDoc), run: () => toLayer(path) },
-            { label: "New Palette From Texture", run: () => palette(path) },
+            { label: L("Copy To Project"), run: () => copy(path) },
+            { label: L("Add To Layer"), disabled: !findTexture(data, activeDoc), run: () => toLayer(path) },
+            { label: L("New Palette From Texture"), run: () => palette(path) },
             { separator: true },
-            { label: "Copy Path", run: () => { navigator.clipboard.writeText(path).catch(() => { }); } }
+            { label: L("Copy Path"), run: () => { navigator.clipboard.writeText(path).catch(() => { }); } }
         ]);
     }
 
@@ -270,9 +271,9 @@ export function Vanilla({ data, setData, open, shared, activeDoc, project }: P) 
     if (jars && !jar) {
         return (
             <div style={{ padding: 12, display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }} data-vanilla-missing>
-                <span className="dim small">Minecraft {data.version} was not found.</span>
+                <span className="dim small">{L("Minecraft {version} was not found.", { version: data.version })}</span>
                 <div style={{ display: "flex" }}>
-                    <IconButton name="folder" title="Choose Minecraft Jar" data="vanilla-pick" onClick={pickJar} />
+                    <IconButton name="folder" title={L("Choose Minecraft Jar")} data="vanilla-pick" onClick={pickJar} />
                 </div>
             </div>
         );
@@ -281,24 +282,24 @@ export function Vanilla({ data, setData, open, shared, activeDoc, project }: P) 
     return (
         <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "4px 6px", borderBottom: "1px solid var(--subBorder)", flexShrink: 0 }}>
-                <select value={jar?.path ?? ""} title="Minecraft Version" data-field="vanilla-jar" onChange={e => setJarPath(e.target.value)} onFocus={refresh}
+                <select value={jar?.path ?? ""} title={L("Minecraft Version")} data-field="vanilla-jar" onChange={e => setJarPath(e.target.value)} onFocus={refresh}
                     style={{ ...select, color: jar && !jar.mod && jar.version !== data.version ? "var(--danger)" : undefined }}>
-                    <optgroup label="Minecraft">
+                    <optgroup label={L("Minecraft")}>
                         {(jars ?? []).filter(j => !j.mod).map(j => <option key={j.path} value={j.path}>{j.version}</option>)}
                     </optgroup>
                     {(jars ?? []).some(j => j.mod) && (
-                        <optgroup label="Mods">
+                        <optgroup label={L("Mods")}>
                             {(jars ?? []).filter(j => j.mod).map(j => <option key={j.path} value={j.path}>{j.version}</option>)}
                         </optgroup>
                     )}
                 </select>
-                <IconButton name="folder" title="Choose Minecraft Jar" data="vanilla-pick" size={12} onClick={pickJar} />
+                <IconButton name="folder" title={L("Choose Minecraft Jar")} data="vanilla-pick" size={12} onClick={pickJar} />
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "4px 6px", borderBottom: "1px solid var(--subBorder)", flexShrink: 0 }}>
-                <select value={folder} title="Folder" data-field="vanilla-folder" onChange={e => { setFolder(e.target.value); setQuery(""); }} style={select}>
+                <select value={folder} title={L("Folder")} data-field="vanilla-folder" onChange={e => { setFolder(e.target.value); setQuery(""); }} style={select}>
                     {folders.map(f => <option key={f} value={f}>{f}</option>)}
                 </select>
-                <input className="textInput" value={query} placeholder="Search" title="Search" spellCheck={false} data-field="vanilla-search"
+                <input className="textInput" value={query} placeholder={L("Search")} title={L("Search")} spellCheck={false} data-field="vanilla-search"
                     onChange={e => setQuery(e.target.value)} style={{ height: 24, width: 0, flex: 1, fontSize: 11 }} />
             </div>
             {selected && jar && (
@@ -308,10 +309,10 @@ export function Vanilla({ data, setData, open, shared, activeDoc, project }: P) 
                         <span className="dim" style={{ fontSize: 11, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={selected}>
                             {selected}
                         </span>
-                        {list?.animated.has(selected) && <span title="Animated"><Icon name="film" size={10} color="var(--darkText)" /></span>}
-                        <IconButton name="image" title="New Palette From Texture" data="vanilla-palette" size={12} onClick={() => palette()} />
-                        <IconButton name="addLayer" title="Add To Layer" data="vanilla-layer" size={12} disabled={!findTexture(data, activeDoc)} onClick={() => toLayer()} />
-                        <IconButton name="clone" title="Copy To Project" data="vanilla-copy" size={12} onClick={() => copy()} />
+                        {list?.animated.has(selected) && <span title={L("Animated")}><Icon name="film" size={10} color="var(--darkText)" /></span>}
+                        <IconButton name="image" title={L("New Palette From Texture")} data="vanilla-palette" size={12} onClick={() => palette()} />
+                        <IconButton name="addLayer" title={L("Add To Layer")} data="vanilla-layer" size={12} disabled={!findTexture(data, activeDoc)} onClick={() => toLayer()} />
+                        <IconButton name="clone" title={L("Copy To Project")} data="vanilla-copy" size={12} onClick={() => copy()} />
                     </div>
                 </div>
             )}

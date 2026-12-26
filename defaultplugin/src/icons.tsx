@@ -38,6 +38,14 @@ import chevronRight from "@fortawesome/fontawesome-free/svgs/solid/chevron-right
 import chevronDown from "@fortawesome/fontawesome-free/svgs/solid/chevron-down.svg";
 import fileImport from "@fortawesome/fontawesome-free/svgs/solid/file-import.svg";
 import fileExport from "@fortawesome/fontawesome-free/svgs/solid/file-export.svg";
+import save from "@fortawesome/fontawesome-free/svgs/solid/floppy-disk.svg";
+import images from "@fortawesome/fontawesome-free/svgs/solid/images.svg";
+import shirt from "@fortawesome/fontawesome-free/svgs/solid/shirt.svg";
+import file from "@fortawesome/fontawesome-free/svgs/solid/file.svg";
+import fileCode from "@fortawesome/fontawesome-free/svgs/solid/file-code.svg";
+import fileImage from "@fortawesome/fontawesome-free/svgs/solid/file-image.svg";
+import fileAudio from "@fortawesome/fontawesome-free/svgs/solid/file-audio.svg";
+import live from "@fortawesome/fontawesome-free/svgs/solid/tower-broadcast.svg";
 import wave from "@fortawesome/fontawesome-free/svgs/solid/wave-square.svg";
 import sun from "@fortawesome/fontawesome-free/svgs/solid/sun.svg";
 import moon from "@fortawesome/fontawesome-free/svgs/solid/moon.svg";
@@ -86,24 +94,65 @@ import ellipseIcon from "@fortawesome/fontawesome-free/svgs/solid/circle.svg";
 import roller from "@fortawesome/fontawesome-free/svgs/solid/paint-roller.svg";
 import stairs from "@fortawesome/fontawesome-free/svgs/solid/stairs.svg";
 import jump from "@fortawesome/fontawesome-free/svgs/solid/arrow-up-right-from-square.svg";
+import pointer from "@fortawesome/fontawesome-free/svgs/solid/arrow-pointer.svg";
+import resize from "@fortawesome/fontawesome-free/svgs/solid/up-right-and-down-left-from-center.svg";
+import center from "@fortawesome/fontawesome-free/svgs/solid/arrows-to-dot.svg";
+
+import pause from "@fortawesome/fontawesome-free/svgs/solid/pause.svg";
+import chart from "@fortawesome/fontawesome-free/svgs/solid/chart-line.svg";
+import bolt from "@fortawesome/fontawesome-free/svgs/solid/bolt.svg";
+import volume from "@fortawesome/fontawesome-free/svgs/solid/volume-high.svg";
+import person from "@fortawesome/fontawesome-free/svgs/solid/person.svg";
+import route from "@fortawesome/fontawesome-free/svgs/solid/route.svg";
+import orbit from "@fortawesome/fontawesome-free/svgs/solid/arrows-spin.svg";
+import list from "@fortawesome/fontawesome-free/svgs/solid/list.svg";
+import branch from "@fortawesome/fontawesome-free/svgs/solid/code-branch.svg";
+import timeline from "@fortawesome/fontawesome-free/svgs/solid/timeline.svg";
+import hourglass from "@fortawesome/fontawesome-free/svgs/solid/hourglass-half.svg";
+import shuffle from "@fortawesome/fontawesome-free/svgs/solid/shuffle.svg";
+import bezier from "@fortawesome/fontawesome-free/svgs/solid/bezier-curve.svg";
+import compass from "@fortawesome/fontawesome-free/svgs/solid/compass.svg";
+import ban from "@fortawesome/fontawesome-free/svgs/solid/ban.svg";
+import arrow from "@fortawesome/fontawesome-free/svgs/solid/location-arrow.svg";
+import fire from "@fortawesome/fontawesome-free/svgs/solid/fire.svg";
+import snow from "@fortawesome/fontawesome-free/svgs/solid/snowflake.svg";
+import variable from "@fortawesome/fontawesome-free/svgs/solid/square-root-variable.svg";
+import message from "@fortawesome/fontawesome-free/svgs/solid/message.svg";
+import gauge from "@fortawesome/fontawesome-free/svgs/solid/gauge.svg";
+import rotate from "@fortawesome/fontawesome-free/svgs/solid/rotate.svg";
+import warning from "@fortawesome/fontawesome-free/svgs/solid/triangle-exclamation.svg";
+import vest from "@fortawesome/fontawesome-free/svgs/solid/vest.svg";
+import flag from "@fortawesome/fontawesome-free/svgs/solid/flag.svg";
+import rainbow from "@fortawesome/fontawesome-free/svgs/solid/rainbow.svg";
+import paste from "@fortawesome/fontawesome-free/svgs/solid/paste.svg";
+import expand from "@fortawesome/fontawesome-free/svgs/solid/expand.svg";
+import pivot from "@fortawesome/fontawesome-free/svgs/solid/circle-dot.svg";
+import gradle from "./gradle.svg";
+import { L } from "./i18n";
 
 export const svgs = {
     plus, minus, zip: zipIcon, folder, gear, trash, pen, eraser, fill, picker, undo, redo, check,
     brush, layers, sliders, eye, eyeOff, clone, up, down, mask, clip, filter, palette, addLayer,
-    ghost, play, stop, left, right, chevronLeft, chevronRight, chevronDown, fileImport, fileExport,
+    ghost, play, stop, left, right, chevronLeft, chevronRight, chevronDown, fileImport, fileExport, save,
     wave, sun, moon, spray, film, overlap, image, cube, selRect, selEllipse, lasso, wand: magic, invert: invertIcon, move, flipH, grid, uvMap, crosshairs, home,
     xmark, swap, outline, flipV, copy, folderClosed, mesh, lightbulb, burst, terminal, clock,
     code, atom, wind, droplet, repeat, ruler, search, box, dice, chessBoard, grip, thumbtack, scan,
-    line: lineIcon, rect: rectIcon, ellipse: ellipseIcon, roller, stairs, jump, smudge
+    line: lineIcon, rect: rectIcon, ellipse: ellipseIcon, roller, stairs, jump, smudge, pointer, resize, center,
+    pause, chart, bolt, volume, person, route, orbit, list, branch, timeline, hourglass, shuffle, bezier, compass, ban, arrow, fire, snow, variable, message, gauge, rotate, warning, vest, flag,
+    images, shirt, file, fileCode, fileImage, fileAudio, live, rainbow, gradle, paste, expand, pivot
 };
 
 export type IconName = keyof typeof svgs;
 
 const nameBySvg = new Map<string, string>();
 
+function svgKey(svg: string) {
+    return svg.trim().replace(/^<svg\s+style="[^"]*"/, "<svg").replace(/style="fill:\s*var\(--[A-Za-z]+\)"/g, 'fill="currentColor"').replace(/\s+/g, " ");
+}
+
 function iconName(svg: string) {
-    if (!nameBySvg.size) for (const [k, v] of Object.entries(svgs)) if (!nameBySvg.has(v.trim())) nameBySvg.set(v.trim(), k);
-    return nameBySvg.get(svg.trim()) ?? "";
+    if (!nameBySvg.size) for (const [k, v] of Object.entries(svgs)) if (!nameBySvg.has(svgKey(v))) nameBySvg.set(svgKey(v), k);
+    return nameBySvg.get(svgKey(svg)) ?? "";
 }
 
 function useOverride(name: string) {
@@ -123,8 +172,27 @@ export function SvgIcon({ svg, size = 14, color = "var(--primaryText)" }: { svg:
     return <span style={{ display: "flex" }} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
+const brightCache = new Map<string, Map<string, string>>();
+
+export function bright(svg: string) {
+    const color = getComputedStyle(document.documentElement).getPropertyValue("--stressText").trim() || "#fff";
+    let byColor = brightCache.get(color);
+    if (!byColor) brightCache.set(color, byColor = new Map());
+    let hit = byColor.get(svg);
+    if (!hit) byColor.set(svg, hit = svg.replace("<svg ", `<svg style="color:${color};fill:${color}" `));
+    return hit;
+}
+
 export function Icon({ name, size = 14, color = "var(--primaryText)" }: { name: IconName, size?: number, color?: string }) {
     return <SvgIcon svg={svgs[name]} size={size} color={color} />;
+}
+
+export function CloseCorner({ onClick, data }: { onClick: () => void, data?: string }) {
+    return (
+        <div style={{ position: "absolute", top: 0, right: 0, zIndex: 1 }}>
+            <IconButton name="xmark" title={L("Close")} size={11} onClick={onClick} data={data} />
+        </div>
+    );
 }
 
 export function IconButton({ name, svg, title, on, disabled, danger, onClick, size = 13, data }: {
@@ -148,7 +216,7 @@ export function IconButton({ name, svg, title, on, disabled, danger, onClick, si
                 alignItems: "center",
                 justifyContent: "center",
                 opacity: disabled ? .35 : 1,
-                backgroundColor: on ? "var(--subSubBackground)" : "transparent",
+                backgroundColor: on ? "var(--glass-subsub)" : "transparent",
                 boxShadow: on ? "inset 0 -2px 0 var(--chosenWindowButtonBackground)" : "none",
                 transition: "all .15s"
             }}>

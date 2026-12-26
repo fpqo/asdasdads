@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BrushFile, BrushMask, DocumentProps, ProjectType, TreeActions, TreeMenuItem, TreeNode, WorkspaceContext } from "vmrm-sdk";
-import { addUserBrushes, brushPreview, bundleJson, ERASER, fromFile, parseBrushes, PEN, scriptError, SMUDGE, stampCells, type BrushInfo } from "./brushes";
-import { Icon, IconButton, SvgIcon, svgs, type IconName } from "./icons";
+import { addUserBrushes, attrsOf, brushPreview, bundleJson, ERASER, fromFile, parseBrushes, PEN, scriptError, SMUDGE, stampCells, type BrushInfo } from "./brushes";
+import { bright, Icon, IconButton, SvgIcon, svgs, type IconName } from "./icons";
 import { useContextMenu, type MenuEntry } from "./contextMenu";
 import { compositeRegion, DEFAULT_ANIM, hexToValue, newLayer, toImageData, type Region, type Texture } from "./layers";
 import { line, startStroke, strokeCells, type Stroke } from "./paint";
@@ -9,6 +9,8 @@ import { KeyActions } from "./actions";
 import { toolKeyId } from "./keymap";
 import { api } from "./runtime";
 import { JS_TEMPLATES, useJsReady, type ScriptLang } from "./jsBrush";
+import { paramsOf, TEMPLATES, type Template } from "./brushTemplates";
+import { L } from "./i18n";
 
 export type BrushEntry = { id: string, path: string, file: BrushFile, stash?: BrushMask };
 export type BrushPackData = { kind: "brushpack", name: string, author: string, brushes: BrushEntry[], folders?: string[] };
@@ -34,30 +36,6 @@ export function filePreview(f: BrushFile) {
     return brushPreview({ ...fromFile(f), id: "", key: "" }).replace("<svg ", `<svg fill="${PREVIEW_FILL}" `);
 }
 
-type Param = { key: string, label: string, min: number, max: number, step: number, value: number };
-type Template = { id: string, name: string, icon: IconName, params: Param[], make: (p: Record<string, number>) => string };
-
-const IN = "v.d <= v.r + 0.5";
-
-export const TEMPLATES: Template[] = [
-    { id: "soft", name: "Soft", icon: "spray", params: [{ key: "h", label: "Hardness", min: 0, max: 1, step: .05, value: .5 }],
-        make: p => `${IN} ? math.clamp((v.r + 0.5 - v.d) / math.max((v.r + 0.5) * ${(1 - p.h).toFixed(2)}, 0.5), 0, 1) : 0` },
-    { id: "scatter", name: "Scatter", icon: "dice", params: [{ key: "p", label: "Density", min: .05, max: 1, step: .05, value: .3 }],
-        make: p => `${IN} && v.rand < ${p.p}` },
-    { id: "ring", name: "Ring", icon: "selEllipse", params: [{ key: "t", label: "Width", min: 1, max: 8, step: 1, value: 1 }],
-        make: p => `${IN} && v.d > v.r + 0.5 - ${p.t}` },
-    { id: "dither", name: "Dither", icon: "chessBoard", params: [{ key: "s", label: "Step", min: 2, max: 6, step: 1, value: 2 }],
-        make: p => `${IN} && math.mod(math.abs(v.px + v.py), ${p.s}) == 0` },
-    { id: "stripes", name: "Stripes", icon: "stairs", params: [{ key: "s", label: "Spacing", min: 2, max: 8, step: 1, value: 2 }, { key: "a", label: "Angle", min: 0, max: 2, step: 1, value: 0 }],
-        make: p => `${IN} && math.mod(math.abs(${["v.py", "v.px", "v.px + v.py"][p.a]}), ${p.s}) == 0` },
-    { id: "noise", name: "Noise", icon: "wave", params: [{ key: "f", label: "Falloff", min: 0, max: 1, step: .05, value: .6 }],
-        make: p => `${IN} ? v.rand * (1 - ${p.f} * v.d / (v.r + 1)) : 0` }
-];
-
-function paramsOf(t: Template) {
-    return Object.fromEntries(t.params.map(p => [p.key, p.value]));
-}
-
 function StampView({ file, size, seed, box = 120, bare }: { file: BrushFile, size: number, seed: number, box?: number, bare?: boolean }) {
     const canvas = useRef<HTMLCanvasElement>(null);
     const n = Math.max(size, typeof file.shape === "object" && !file.script ? Math.max(file.shape.w, file.shape.h) : size);
@@ -70,14 +48,14 @@ function StampView({ file, size, seed, box = 120, bare }: { file: BrushFile, siz
         let s = seed;
         const random = () => (s = (s * 16807) % 2147483647) / 2147483647;
         const off = Math.floor((n - 1) / 2);
-        const cells = stampCells({ id: "", ...fromFile(file) }, size, 0, 0, random);
+        const cells = stampCells({ id: "", ...fromFile(file) }, size, 0, 0, random, attrsOf(file));
         for (const [x, y, a] of cells) {
             g.fillStyle = `rgba(207,216,220,${a})`;
             g.fillRect((x + off) * scale, (y + off) * scale, scale, scale);
         }
     }, [file, size, seed, n, scale]);
     return <canvas ref={canvas} width={n * scale} height={n * scale} data-stamp-preview
-        style={{ imageRendering: "pixelated", ...(bare ? {} : { outline: "1px solid var(--primaryBorder)", backgroundColor: "var(--subSubBackground)" }) }} />;
+        style={{ imageRendering: "pixelated", ...(bare ? {} : { outline: "1px solid var(--primaryBorder)", backgroundColor: "var(--glass-subsub)" }) }} />;
 }
 
 const PAD_W = 160, PAD_H = 100;
@@ -147,7 +125,7 @@ function Playground({ file, tool, color, clear, onSize, onOpacity }: {
         e.currentTarget.setPointerCapture(e.pointerId);
         const layer = tex.current.layers[0];
         const key = PAD_TOOLS.find(t => t.id === tool)!.key;
-        const setting = { size: file.size ?? 7, opacity: file.opacity ?? 100, overlap: !!file.overlap };
+        const setting = { size: file.size ?? 7, opacity: file.opacity ?? 100, overlap: !!file.overlap, ...attrsOf(file) };
         const st = startStroke({ brush, setting, tool: key, color: hexToValue(color), mask: false, layerId: layer.id, sel: null }, tex.current, layer);
         stroke.current = st;
         const c = cellOf(e);
@@ -184,11 +162,11 @@ function Playground({ file, tool, color, clear, onSize, onOpacity }: {
 }
 
 const row: React.CSSProperties = { display: "flex", alignItems: "center", gap: 10, minHeight: 32, padding: "0 14px", borderBottom: "1px solid var(--subBorder)" };
-const label: React.CSSProperties = { width: 64, flexShrink: 0, color: "var(--darkText)", fontSize: 12 };
+const label: React.CSSProperties = { width: 64, flexShrink: 0, color: "var(--darkText)", fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" };
 const bar: React.CSSProperties = { display: "flex", alignItems: "center", gap: 8, height: 36, padding: "0 6px 0 14px", borderBottom: "1px solid var(--primaryBorder)", flexShrink: 0 };
 
 function Field({ name, children }: { name: string, children: React.ReactNode }) {
-    return <div style={row}><span style={label}>{name}</span>{children}</div>;
+    return <div style={row}><span style={label}>{L(name)}</span>{children}</div>;
 }
 
 function NumberRange({ value, min, max, step = 1, onChange, data }: { value: number, min: number, max: number, step?: number, onChange: (v: number) => void, data?: string }) {
@@ -206,10 +184,10 @@ function Segment({ items, value, onChange }: { items: { id: string, icon: IconNa
             {items.map(it => {
                 const on = it.id === value;
                 return (
-                    <div key={it.id} title={it.title} data-action={it.data} onClick={() => onChange(it.id)}
-                        style={{ display: "flex", alignItems: "center", gap: 6, height: 24, padding: "0 10px", cursor: "pointer", backgroundColor: on ? "var(--chosenWindowButtonBackground)" : "transparent" }}>
+                    <div key={it.id} title={L(it.title)} data-action={it.data} onClick={() => onChange(it.id)}
+                        style={{ display: "flex", alignItems: "center", gap: 6, height: 24, padding: "0 10px", cursor: "pointer", backgroundColor: on ? "var(--glass-chosen)" : "transparent" }}>
                         <Icon name={it.icon} size={11} color={on ? "var(--stressText)" : "var(--darkText)"} />
-                        <span className="small" style={{ color: on ? "var(--stressText)" : "var(--subText)" }}>{it.title}</span>
+                        <span className="small" style={{ color: on ? "var(--stressText)" : "var(--subText)" }}>{L(it.title)}</span>
                     </div>
                 );
             })}
@@ -250,7 +228,7 @@ function cornerDrag(e: React.PointerEvent, step: number, onMove: (dx: number, dy
 }
 
 function Corner({ onDown, data }: { onDown: (e: React.PointerEvent) => void, data: string }) {
-    return <div data-corner={data} title="Resize" onPointerDown={onDown}
+    return <div data-corner={data} title={L("Resize")} onPointerDown={onDown}
         style={{ position: "absolute", right: -7, bottom: -7, width: 12, height: 12, cursor: "nwse-resize", backgroundColor: "var(--stressText)", outline: "2px solid var(--subBackground)" }} />;
 }
 
@@ -281,15 +259,15 @@ function MaskEditor({ mask, onChange, onResize }: {
         <div style={{ borderBottom: "1px solid var(--subBorder)" }}>
             <div style={{ ...row, gap: 6 }}>
                 <Icon name="grid" size={11} color="var(--darkText)" />
-                <input className="textInput" type="number" min={1} max={MASK_MAX} value={mask.w} data-field="mask-w" title="Width" style={{ width: 44, height: 22 }} onChange={e => resize(+e.target.value, mask.h)} />
+                <input className="textInput" type="number" min={1} max={MASK_MAX} value={mask.w} data-field="mask-w" title={L("Width")} style={{ width: 44, height: 22 }} onChange={e => resize(+e.target.value, mask.h)} />
                 <span className="dim small">×</span>
-                <input className="textInput" type="number" min={1} max={MASK_MAX} value={mask.h} data-field="mask-h" title="Height" style={{ width: 44, height: 22 }} onChange={e => resize(mask.w, +e.target.value)} />
+                <input className="textInput" type="number" min={1} max={MASK_MAX} value={mask.h} data-field="mask-h" title={L("Height")} style={{ width: 44, height: 22 }} onChange={e => resize(mask.w, +e.target.value)} />
                 <span style={{ flex: 1 }} />
-                <IconButton name="trash" title="Clear" data="mask-clear" onClick={() => onChange(m => ({ ...m, data: new Array(m.w * m.h).fill(0) }))} />
+                <IconButton name="trash" title={L("Clear")} data="mask-clear" onClick={() => onChange(m => ({ ...m, data: new Array(m.w * m.h).fill(0) }))} />
             </div>
             <div style={{ ...row, gap: 6 }}>
                 <Icon name="droplet" size={11} color="var(--darkText)" />
-                <input type="range" min={1} max={255} value={alpha} data-field="mask-alpha" title="Alpha" onChange={e => setAlpha(+e.target.value)} onPointerUp={e => e.currentTarget.blur()} style={{ flex: 1, minWidth: 0 }} />
+                <input type="range" min={1} max={255} value={alpha} data-field="mask-alpha" title={L("Alpha")} onChange={e => setAlpha(+e.target.value)} onPointerUp={e => e.currentTarget.blur()} style={{ flex: 1, minWidth: 0 }} />
                 <span className="small" style={{ width: 26, textAlign: "right" }}>{alpha}</span>
             </div>
             <div style={{ padding: "16px 20px 22px", display: "flex", justifyContent: "flex-start", overflow: "auto" }}>
@@ -314,10 +292,10 @@ function MaskEditor({ mask, onChange, onResize }: {
 }
 
 function templateFile(t: Template, p: Record<string, number>): BrushFile {
-    return { format: "vmrm-brush", version: 1, name: t.name, shape: "square", script: t.make(p), size: 7, opacity: 100, overlap: false };
+    return { format: "vmrm-brush", version: 1, name: t.name, shape: "square", script: t.make(p), template: { id: t.id, params: { ...p } }, size: 7, opacity: 100, overlap: false };
 }
 
-function Wizard({ onUse, onFile }: { onUse: (script: string, name: string) => void, onFile?: (f: BrushFile) => void }) {
+function Wizard({ onUse, onFile }: { onUse: (file: BrushFile) => void, onFile?: (f: BrushFile) => void }) {
     const [tid, setTid] = useState(TEMPLATES[0].id);
     const t = TEMPLATES.find(x => x.id === tid) ?? TEMPLATES[0];
     const [values, setValues] = useState<Record<string, Record<string, number>>>({});
@@ -330,14 +308,14 @@ function Wizard({ onUse, onFile }: { onUse: (script: string, name: string) => vo
                 {TEMPLATES.map(x => {
                     const on = x.id === t.id;
                     return (
-                        <div key={x.id} data-template={x.id} title={x.name} onClick={() => setTid(x.id)}
+                        <div key={x.id} data-template={x.id} title={L(x.name)} onClick={() => setTid(x.id)}
                             style={{
                                 display: "flex", flexDirection: "column", alignItems: "center", gap: 4, padding: "8px 0 6px", cursor: "pointer",
-                                backgroundColor: on ? "var(--chosenWindowButtonBackground)" : "var(--subSubBackground)",
+                                backgroundColor: on ? "var(--glass-chosen)" : "var(--glass-subsub)",
                                 outline: on ? "1px solid var(--chosenWindowButtonBackground)" : "1px solid var(--subBorder)"
                             }}>
                             <StampView file={templateFile(x, values[x.id] ?? paramsOf(x))} size={7} seed={7} box={42} bare />
-                            <span className="small" style={{ color: on ? "var(--stressText)" : "var(--subText)" }}>{x.name}</span>
+                            <span className="small" style={{ color: on ? "var(--stressText)" : "var(--subText)" }}>{L(x.name)}</span>
                         </div>
                     );
                 })}
@@ -351,7 +329,7 @@ function Wizard({ onUse, onFile }: { onUse: (script: string, name: string) => vo
             <div style={{ ...row, gap: 8 }}>
                 <Icon name="code" size={11} color="var(--darkText)" />
                 <code className="small dim" style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={file.script}>{file.script}</code>
-                <IconButton name="check" title="Use" data="wizard-use" onClick={() => onUse(file.script!, t.name)} />
+                <IconButton name="check" title={L("Use")} data="wizard-use" onClick={() => onUse(file)} />
             </div>
         </div>
     );
@@ -449,13 +427,13 @@ function BrushDoc({ ctx, entry }: { ctx: Ctx, entry: BrushEntry }) {
             setDraft(src);
             set(x => ({ ...x, shape: "square", script: src }));
         } else {
-            set(({ script: _, lang: __, ...x }) => ({ ...x, shape: mask }));
+            set(({ script: _, lang: __, template: ___, ...x }) => ({ ...x, shape: mask }));
         }
     }
 
-    function applyScript(src: string, to: ScriptLang = lang) {
+    function applyScript(src: string, to: ScriptLang = lang, template?: BrushFile["template"]) {
         setDraft(src);
-        if (!scriptError(src, to)) set(({ lang: _, ...x }) => ({ ...x, script: src, ...(to !== "molang" ? { lang: to } : {}) }), "script");
+        if (!scriptError(src, to)) set(({ lang: _, template: __, ...x }) => ({ ...x, script: src, ...(to !== "molang" ? { lang: to } : {}), ...(template ? { template } : {}) }), "script");
     }
 
     function setLang(to: ScriptLang) {
@@ -463,7 +441,7 @@ function BrushDoc({ ctx, entry }: { ctx: Ctx, entry: BrushEntry }) {
         const keep = to !== "molang" && lang !== "molang";
         const src = keep ? draft : to === "molang" ? TEMPLATES[0].make(paramsOf(TEMPLATES[0])) : JS_TEMPLATES[to];
         setDraft(src);
-        set(({ lang: _, ...x }) => ({ ...x, script: src, ...(to !== "molang" ? { lang: to } : {}) }));
+        set(({ lang: _, template: __, ...x }) => ({ ...x, script: src, ...(to !== "molang" ? { lang: to } : {}) }));
     }
 
     function resizeMask(w: number, h: number, group: string) {
@@ -489,7 +467,7 @@ function BrushDoc({ ctx, entry }: { ctx: Ctx, entry: BrushEntry }) {
             }} />
             <div style={bar}>
                 <Icon name="brush" size={12} color="var(--darkText)" />
-                <input className="textInput" value={f.name} spellCheck={false} data-field="brush-name" title="Name" style={{ flex: 1, minWidth: 0, maxWidth: 320, height: 24 }}
+                <input className="textInput" value={f.name} spellCheck={false} data-field="brush-name" title={L("Name")} style={{ flex: 1, minWidth: 0, maxWidth: 320, height: 24 }}
                     onChange={e => set(x => ({ ...x, name: e.target.value.slice(0, 64) || x.name }), "name")} />
                 <span style={{ flex: 1 }} />
                 <Segment value={script ? "script" : "mask"} onChange={id => mode(id === "script")} items={[
@@ -498,36 +476,36 @@ function BrushDoc({ ctx, entry }: { ctx: Ctx, entry: BrushEntry }) {
                 ]} />
             </div>
             <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
-                <div data-pad-tools style={{ width: 38, flexShrink: 0, borderRight: "1px solid var(--primaryBorder)", display: "flex", flexDirection: "column", alignItems: "center", gap: 2, padding: "6px 0", backgroundColor: "var(--subBackground)" }}>
+                <div data-pad-tools style={{ width: 38, flexShrink: 0, borderRight: "1px solid var(--primaryBorder)", display: "flex", flexDirection: "column", alignItems: "center", gap: 2, padding: "6px 0", backgroundColor: "var(--veil-sub)" }}>
                     {PAD_TOOLS.map(t => (
-                        <IconButton key={t.id} name={t.icon} title={t.title} on={tool === t.id} data={"pad-" + t.id} onClick={() => setTool(t.id)} />
+                        <IconButton key={t.id} name={t.icon} title={L(t.title)} on={tool === t.id} data={"pad-" + t.id} onClick={() => setTool(t.id)} />
                     ))}
-                    <label title="Color" style={{ width: 20, height: 20, marginTop: 8, outline: "1px solid var(--primaryBorder)", backgroundColor: color, cursor: "pointer", position: "relative" }}>
+                    <label title={L("Color")} style={{ width: 20, height: 20, marginTop: 8, outline: "1px solid var(--primaryBorder)", backgroundColor: color, cursor: "pointer", position: "relative" }}>
                         <input type="color" value={color} data-field="pad-color" onChange={e => setColor(e.target.value)} style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }} />
                     </label>
                     <span style={{ flex: 1 }} />
-                    <IconButton name="trash" title="Clear" data="pad-clear" onClick={() => setClear(c => c + 1)} />
+                    <IconButton name="trash" title={L("Clear")} data="pad-clear" onClick={() => setClear(c => c + 1)} />
                 </div>
-                <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", backgroundColor: "var(--subSubBackground)" }}>
+                <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", backgroundColor: "var(--glass-subsub)" }}>
                     <div style={{ flex: 1, minHeight: 0, display: "flex", padding: 16 }}>
                         <Playground file={f} tool={tool} color={color} clear={clear} onSize={d => setSize(size + d)} onOpacity={d => setOpacity(opacity + d)} />
                     </div>
-                    <div className="small dim" data-pad-status style={{ height: 24, flexShrink: 0, display: "flex", alignItems: "center", gap: 6, padding: "0 10px", borderTop: "1px solid var(--primaryBorder)", backgroundColor: "var(--subBackground)" }}>
-                        {toolTitle} · {size}px · {opacity}%{f.spacing ? ` · ${f.spacing}%` : ""}
+                    <div className="small dim" data-pad-status style={{ height: 24, flexShrink: 0, display: "flex", alignItems: "center", gap: 6, padding: "0 10px", borderTop: "1px solid var(--primaryBorder)", backgroundColor: "var(--glass-sub)" }}>
+                        {L(toolTitle)} · {size}px · {opacity}%{f.spacing ? ` · ${f.spacing}%` : ""}
                     </div>
                 </div>
-                <div data-brush-side style={{ width: SIDE, flexShrink: 0, borderLeft: "1px solid var(--primaryBorder)", overflow: "auto", backgroundColor: "var(--subBackground)" }}>
+                <div data-brush-side style={{ width: SIDE, flexShrink: 0, borderLeft: "1px solid var(--primaryBorder)", overflow: "auto", backgroundColor: "var(--glass-sub)" }}>
                     {script ? (
                         <div style={{ borderBottom: "1px solid var(--subBorder)" }}>
                             <div style={{ padding: "10px 14px 0", display: "flex", alignItems: "center", gap: 6 }}>
-                                <div className="choice" data-script-lang title="Language">
+                                <div className="choice" data-script-lang title={L("Language")}>
                                     {([["molang", "Molang"], ["js", "JS"], ["ts", "TS"]] as const).map(([id, name]) => (
                                         <div key={id} className={"choiceItem" + (lang === id ? " chosen" : "")} data-lang={id} onClick={() => setLang(id)}
                                             style={{ height: 22, lineHeight: "22px", padding: "0 8px", fontSize: 12 }}>{name}</div>
                                     ))}
                                 </div>
                                 <span style={{ flex: 1 }} />
-                                {lang === "molang" && <IconButton name="wand" title="Wizard" on={wizard} data="open-wizard" onClick={() => setWizard(!wizard)} />}
+                                {lang === "molang" && <IconButton name="wand" title={L("Wizard")} on={wizard} data="open-wizard" onClick={() => setWizard(!wizard)} />}
                             </div>
                             <div style={{ padding: "8px 14px 8px", display: "flex", alignItems: "flex-start", gap: 6 }}>
                                 <textarea className={"textInput" + (error ? " invalid" : "")} spellCheck={false} value={draft} data-field="brush-script"
@@ -547,13 +525,13 @@ function BrushDoc({ ctx, entry }: { ctx: Ctx, entry: BrushEntry }) {
                                     ? <span className="small" style={{ color: "var(--danger)" }} data-script-error>{error}</span>
                                     : <span className="small dim" style={{ fontFamily: "monospace" }}>{lang === "molang" ? "v.x v.y v.px v.py v.size v.r v.d v.rand · math.*" : "v.x v.y v.px v.py v.size v.r v.d v.rand v.seed · noise fbm hash clamp lerp smoothstep"}</span>}
                             </div>
-                            {wizard && lang === "molang" && <div style={{ borderTop: "1px solid var(--subBorder)" }}><Wizard onUse={src => { applyScript(src, "molang"); setWizard(false); }} /></div>}
+                            {wizard && lang === "molang" && <div style={{ borderTop: "1px solid var(--subBorder)" }}><Wizard onUse={f => { applyScript(f.script!, "molang", f.template); setWizard(false); }} /></div>}
                             <div style={{ padding: "8px 14px 20px", display: "flex", justifyContent: "center", alignItems: "center", gap: 8 }}>
                                 <div style={{ position: "relative" }}>
                                     <StampView file={f} size={size} seed={seed} box={stampBox} />
                                     <Corner data="size" onDown={e => { const s0 = size, group = "corner:" + crypto.randomUUID(); cornerDrag(e, 8, (dx, dy) => set(x => ({ ...x, size: clampTo(s0 + Math.max(dx, dy), 1, 64) }), group)); }} />
                                 </div>
-                                <IconButton name="dice" title="Shuffle" data="brush-seed" onClick={() => setSeed(s => s * 7 % 2147483647 + 1)} />
+                                <IconButton name="dice" title={L("Shuffle")} data="brush-seed" onClick={() => setSeed(s => s * 7 % 2147483647 + 1)} />
                             </div>
                         </div>
                     ) : (
@@ -571,6 +549,11 @@ function BrushDoc({ ctx, entry }: { ctx: Ctx, entry: BrushEntry }) {
                     <Field name="Overlap">
                         <div className={"switch" + (f.overlap ? " on" : "")} role="switch" aria-checked={!!f.overlap} data-field="brush-overlap" onClick={() => set(x => ({ ...x, overlap: !x.overlap }))} />
                     </Field>
+                    {([["angle", "Angle", 355], ["angleJitter", "Angle ±", 180], ["angleStep", "Angle Step", 180], ["sizeJitter", "Size ±", 100], ["scatter", "Scatter", 300]] as const).map(([k, name, max]) => (
+                        <Field key={k} name={name}>
+                            <NumberRange value={f[k] ?? 0} min={0} max={max} step={5} data={"brush-" + k} onChange={v => set(({ [k]: _, ...x }) => v > 0 ? { ...x, [k]: v } : x, k)} />
+                        </Field>
+                    ))}
                 </div>
             </div>
         </div>
@@ -607,14 +590,14 @@ function NewBrush({ ctx }: { ctx: Ctx }) {
                 </div>
                 <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 24 }}>
                     {kinds.map(k => (
-                        <div key={k.id} data-new-kind={k.id} title={k.title} onClick={() => k.id === "mask" ? create(BLANK_MASK) : setKind("script")}
+                        <div key={k.id} data-new-kind={k.id} title={L(k.title)} onClick={() => k.id === "mask" ? create(BLANK_MASK) : setKind("script")}
                             onPointerEnter={() => setHover(k.id)} onPointerLeave={() => setHover(null)}
                             style={{
                                 width: 168, height: 148, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, cursor: "pointer",
-                                backgroundColor: hover === k.id ? "var(--chosenWindowButtonBackground)" : "var(--subBackground)", outline: "1px solid var(--primaryBorder)"
+                                backgroundColor: hover === k.id ? "var(--glass-chosen)" : "var(--glass-sub)", outline: "1px solid var(--primaryBorder)"
                             }}>
                             <Icon name={k.icon} size={40} color="var(--stressText)" />
-                            <span style={{ color: hover === k.id ? "var(--stressText)" : "var(--subText)" }}>{k.title}</span>
+                            <span style={{ color: hover === k.id ? "var(--stressText)" : "var(--subText)" }}>{L(k.title)}</span>
                         </div>
                     ))}
                 </div>
@@ -625,15 +608,15 @@ function NewBrush({ ctx }: { ctx: Ctx }) {
     return (
         <div style={{ height: "100%", display: "flex", flexDirection: "column" }} data-new-brush>
             <div style={bar}>
-                <IconButton name="chevronLeft" title="Back" data="new-back" onClick={() => setKind(null)} />
+                <IconButton name="chevronLeft" title={L("Back")} data="new-back" onClick={() => setKind(null)} />
                 <Icon name="code" size={12} color="var(--darkText)" />
                 {folder && <span className="small dim">{folder}/</span>}
             </div>
             <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
                 <div style={{ flex: 1, minWidth: 0, overflow: "auto" }}>
-                    <Wizard onFile={setPreview} onUse={(script, name) => create({ format: "vmrm-brush", version: 1, name, shape: "square", script, size: 7, opacity: 100, overlap: false })} />
+                    <Wizard onFile={setPreview} onUse={create} />
                 </div>
-                <div style={{ width: SIDE, flexShrink: 0, borderLeft: "1px solid var(--primaryBorder)", display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: "var(--subBackground)" }}>
+                <div style={{ width: SIDE, flexShrink: 0, borderLeft: "1px solid var(--primaryBorder)", display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: "var(--glass-sub)" }}>
                     {preview && <StampView file={preview} size={preview.size ?? 7} seed={7} box={SIDE - 80} />}
                 </div>
             </div>
@@ -655,10 +638,10 @@ function moveToGroup(ctx: Ctx, id: string, group: string) {
 }
 
 function moveGroup(ctx: Ctx, group: string, into: string): string | void {
-    if (into === group || into.startsWith(group + "/")) return "A folder cannot go into itself.";
+    if (into === group || into.startsWith(group + "/")) return L("A folder cannot go into itself.");
     if (dirOf(group) === into) return;
     const next = join(into, baseOf(group));
-    if (groupsOf(ctx.data).includes(next)) return "A folder with that name already exists.";
+    if (groupsOf(ctx.data).includes(next)) return L("A folder with that name already exists.");
     const move = (p: string) => p === group ? next : p.startsWith(group + "/") ? next + p.slice(group.length) : p;
     ctx.setData(x => ({ ...x, folders: [...new Set([...(x.folders ?? []).map(move), next])], brushes: x.brushes.map(b => ({ ...b, path: move(b.path) })) }));
 }
@@ -762,27 +745,27 @@ function BundleDoc({ ctx }: { ctx: Ctx }) {
     }
 
     const brushMenu = (b: BrushEntry): MenuEntry[] => [
-        { label: "Open", run: () => ctx.open(b.id) },
-        { label: "Duplicate", run: () => {
+        { label: L("Open"), run: () => ctx.open(b.id) },
+        { label: L("Duplicate"), run: () => {
             const copy = { id: crypto.randomUUID(), path: uniquePath(d, b.path + "_copy"), file: { ...b.file, name: b.file.name + " Copy" } };
             ctx.setData(x => ({ ...x, brushes: [...x.brushes, copy] }));
         } },
         { separator: true },
-        { label: "No Group", checked: !dirOf(b.path), run: () => moveToGroup(ctx, b.id, "") },
+        { label: L("No Group"), checked: !dirOf(b.path), run: () => moveToGroup(ctx, b.id, "") },
         ...groups.map(g => ({ label: g, checked: dirOf(b.path) === g, run: () => moveToGroup(ctx, b.id, g) })),
-        { label: "New Group", run: () => addGroup(ctx, g => { moveToGroup(ctx, b.id, g); setRenaming(g); }) },
+        { label: L("New Group"), run: () => addGroup(ctx, g => { moveToGroup(ctx, b.id, g); setRenaming(g); }) },
         { separator: true },
-        { label: "Delete", danger: true, run: () => { ctx.close(b.id); ctx.setData(x => ({ ...x, brushes: x.brushes.filter(y => y.id !== b.id) })); } }
+        { label: L("Delete"), danger: true, run: () => { ctx.close(b.id); ctx.setData(x => ({ ...x, brushes: x.brushes.filter(y => y.id !== b.id) })); } }
     ];
 
     const groupMenu = (g: string): MenuEntry[] => [
-        { label: "New Brush", run: () => newIn(g) },
-        { label: "Import", run: () => importInto(ctx, g) },
+        { label: L("New Brush"), run: () => newIn(g) },
+        { label: L("Import"), run: () => importInto(ctx, g) },
         { separator: true },
-        { label: "Rename", run: () => setRenaming(g) },
-        { label: "New Group", run: () => addGroup(ctx, setRenaming) },
+        { label: L("Rename"), run: () => setRenaming(g) },
+        { label: L("New Group"), run: () => addGroup(ctx, setRenaming) },
         { separator: true },
-        { label: "Delete Group", danger: true, run: () => ungroup(ctx, g) }
+        { label: L("Delete Group"), danger: true, run: () => ungroup(ctx, g) }
     ];
 
     const tile = (b: BrushEntry) => (
@@ -801,24 +784,24 @@ function BundleDoc({ ctx }: { ctx: Ctx }) {
         <div style={{ height: "100%", display: "flex", flexDirection: "column" }} data-bundle-doc>
             <div style={bar}>
                 <Icon name="box" size={12} color="var(--darkText)" />
-                <input className="textInput" value={d.name} placeholder={ctx.project.name} spellCheck={false} data-field="bundle-name" title="Name" style={{ width: 180, height: 24 }}
+                <input className="textInput" value={d.name} placeholder={ctx.project.name} spellCheck={false} data-field="bundle-name" title={L("Name")} style={{ width: 180, height: 24 }}
                     onChange={e => ctx.setData(x => ({ ...x, name: e.target.value.slice(0, 64) }))} />
                 <Icon name="pen" size={11} color="var(--darkText)" />
-                <input className="textInput" value={d.author} spellCheck={false} data-field="bundle-author" title="Author" style={{ width: 140, height: 24 }}
+                <input className="textInput" value={d.author} spellCheck={false} data-field="bundle-author" title={L("Author")} style={{ width: 140, height: 24 }}
                     onChange={e => ctx.setData(x => ({ ...x, author: e.target.value.slice(0, 64) }))} />
                 <span style={{ flex: 1 }} />
                 <span className="small dim">{d.brushes.length}</span>
             </div>
             <div style={{ display: "flex", alignItems: "center", borderBottom: "1px solid var(--subBorder)", flexShrink: 0, padding: "0 6px" }}>
-                <IconButton name="plus" title="New Brush" data="bundle-new" onClick={() => newIn("")} />
-                <IconButton name="folderClosed" title="New Group" data="bundle-group-new" onClick={() => addGroup(ctx, setRenaming)} />
-                <IconButton name="fileImport" title="Import" data="bundle-import" onClick={() => importInto(ctx)} />
+                <IconButton name="plus" title={L("New Brush")} data="bundle-new" onClick={() => newIn("")} />
+                <IconButton name="folderClosed" title={L("New Group")} data="bundle-group-new" onClick={() => addGroup(ctx, setRenaming)} />
+                <IconButton name="fileImport" title={L("Import")} data="bundle-import" onClick={() => importInto(ctx)} />
                 <span style={{ flex: 1 }} />
-                <IconButton name="check" title="Install" data="bundle-install" disabled={!d.brushes.length} onClick={() => installAll(ctx)} />
-                <IconButton name="fileExport" title="Export Bundle" data="bundle-export" disabled={!d.brushes.length} onClick={() => exportBundle(ctx)} />
+                <IconButton name="check" title={L("Install")} data="bundle-install" disabled={!d.brushes.length} onClick={() => installAll(ctx)} />
+                <IconButton name="fileExport" title={L("Export Bundle")} data="bundle-export" disabled={!d.brushes.length} onClick={() => exportBundle(ctx)} />
             </div>
             {error && <div className="small" style={{ color: "var(--danger)", padding: "4px 12px" }} data-bundle-error>{error}</div>}
-            <div data-bundle-list onContextMenu={e => menu.open(e, [{ label: "New Brush", run: () => newIn("") }, { label: "New Group", run: () => addGroup(ctx, setRenaming) }, { label: "Import", run: () => importInto(ctx) }])}
+            <div data-bundle-list onContextMenu={e => menu.open(e, [{ label: L("New Brush"), run: () => newIn("") }, { label: L("New Group"), run: () => addGroup(ctx, setRenaming) }, { label: L("Import"), run: () => importInto(ctx) }])}
                 style={{ flex: 1, minHeight: 0, overflow: "auto", display: "flex", flexWrap: "wrap", alignContent: "flex-start", gap: 6, padding: 10 }}>
                 {loose.map(tile)}
                 {groups.map(g => {
@@ -840,7 +823,7 @@ function BundleDoc({ ctx }: { ctx: Ctx }) {
                                 <span style={{ flex: 1, minWidth: 0, fontSize: 12, color: "var(--subText)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g}</span>
                             )}
                             <span className="small dim">{members.length}</span>
-                            <IconButton name="plus" title="New Brush" size={10} data={"bundle-new:" + g} onClick={() => newIn(g)} />
+                            <IconButton name="plus" title={L("New Brush")} size={10} data={"bundle-new:" + g} onClick={() => newIn(g)} />
                         </div>,
                         ...(shut ? [] : members.map(tile))
                     ];
@@ -876,8 +859,8 @@ async function exportBundle(ctx: Ctx) {
 }
 
 async function installAll(ctx: Ctx) {
-    const n = (await addUserBrushes(packFiles(ctx.data), ctx.shared)).added;
-    api().notify(n ? `+${n}` : "No changes.");
+    const n = (await addUserBrushes(packFiles(ctx.data), ctx.shared, ctx.data.name.trim() || ctx.project.name)).added;
+    api().notify(n ? `+${n}` : L("No changes."));
 }
 
 async function importInto(ctx: Ctx, folder = "") {
@@ -901,7 +884,7 @@ async function importInto(ctx: Ctx, folder = "") {
 }
 
 function explorer(data: BrushPackData): TreeNode[] {
-    const bundle: TreeNode = { id: SETTINGS, name: data.name.trim() || "bundle", icon: svgs.box, doc: SETTINGS, children: [] };
+    const bundle: TreeNode = { id: SETTINGS, name: data.name.trim() || "bundle", icon: bright(svgs.box), doc: SETTINGS, children: [] };
     const root: TreeNode[] = [bundle];
     const dirs = new Map<string, TreeNode>();
     function dir(path: string): TreeNode[] {
@@ -998,7 +981,7 @@ function renameNode(ctx: Ctx, node: TreeNode, name: string): string | void {
     if (node.id.startsWith(DIR)) {
         const path = node.id.slice(DIR.length);
         const next = join(dirOf(path), v);
-        if ((d.folders ?? []).includes(next)) return "A folder with that name already exists.";
+        if ((d.folders ?? []).includes(next)) return L("A folder with that name already exists.");
         const move = (p: string) => p === path ? next : p.startsWith(path + "/") ? next + p.slice(path.length) : p;
         ctx.setData(x => ({ ...x, folders: (x.folders ?? []).map(move), brushes: x.brushes.map(b => ({ ...b, path: move(b.path) })) }));
         return;
@@ -1006,7 +989,7 @@ function renameNode(ctx: Ctx, node: TreeNode, name: string): string | void {
     const b = d.brushes.find(x => x.id === node.id);
     if (!b) return;
     const next = join(dirOf(b.path), v);
-    if (d.brushes.some(x => x.id !== b.id && x.path === next)) return "A brush with that name already exists.";
+    if (d.brushes.some(x => x.id !== b.id && x.path === next)) return L("A brush with that name already exists.");
     ctx.setData(x => ({ ...x, brushes: x.brushes.map(y => y.id === b.id ? { ...y, path: next } : y) }));
 }
 
@@ -1030,7 +1013,7 @@ export const brushPack: ProjectType<BrushPackData> = {
     create: () => ({ kind: "brushpack", name: "", author: "", brushes: [] }),
     explorer,
     describe: (data, docId) => {
-        if (docId === SETTINGS) return { title: data.name.trim() || "bundle", icon: svgs.box };
+        if (docId === SETTINGS) return { title: data.name.trim() || "bundle", icon: bright(svgs.box) };
         if (docId === NEW) return { title: "+" };
         const b = data.brushes.find(x => x.id === docId);
         return b ? { title: baseOf(b.path) + ".vmbrush", icon: filePreview(b.file) } : null;

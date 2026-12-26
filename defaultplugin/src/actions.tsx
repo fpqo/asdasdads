@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useRef } from "react";
 import type { KeyAction } from "vmrm-sdk";
 import { api } from "./runtime";
 import type { MenuEntry } from "./contextMenu";
@@ -8,7 +8,7 @@ type Def = [id: string, title: string];
 const SECTIONS: [section: string, context: string, defs: Def[]][] = [
     ["Layers", "Texture", [
         ["layers.new", "New Layer"], ["layers.newGroup", "New Group"], ["layers.filterLayer", "Add Filter Layer"],
-        ["layers.duplicate", "Duplicate Layer"], ["layers.delete", "Delete Layer"], ["layers.rename", "Rename Layer"],
+        ["layers.duplicate", "Duplicate Layer"], ["layers.copy", "Copy Layer"], ["layers.paste", "Paste Layer"], ["layers.delete", "Delete Layer"], ["layers.rename", "Rename Layer"],
         ["layers.group", "Group Layer"], ["layers.ungroup", "Ungroup"], ["layers.collapse", "Expand / Collapse Group"],
         ["layers.selectAbove", "Select Layer Above"], ["layers.selectBelow", "Select Layer Below"],
         ["layers.visible", "Show / Hide Layer"], ["layers.solo", "Show Only This / Show All"], ["layers.showAll", "Show All Layers"],
@@ -38,7 +38,7 @@ const SECTIONS: [section: string, context: string, defs: Def[]][] = [
     ]],
     ["Brushes", "Project", [
         ["brushes.prev", "Previous Brush"], ["brushes.next", "Next Brush"], ["brushes.fromLayer", "New Brush From Layer"],
-        ["brushes.import", "Import Brush"], ["brushes.export", "Export Brush"], ["brushes.delete", "Delete Brush"],
+        ["brushes.import", "Import Brush"], ["brushes.export", "Export Brush"], ["brushes.delete", "Delete Brush"], ["brushes.duplicate", "Duplicate Brush"],
         ["brushes.overlap", "Overlap In Stroke"], ["brushes.perfect", "Pixel Perfect"], ["brushes.shapeFill", "Filled Shapes"], ["brushes.sizeUp", "Brush Size +1"], ["brushes.sizeDown", "Brush Size -1"],
         ["brushes.opacityUp", "Brush Opacity +10%"], ["brushes.opacityDown", "Brush Opacity -10%"]
     ]],
@@ -62,8 +62,12 @@ const SECTIONS: [section: string, context: string, defs: Def[]][] = [
         ["sel.sourceColor", "Mosaic Source: Color"], ["sel.sourcePixels", "Mosaic Source: Pixels"], ["sel.shuffle", "Shuffle Noise"],
         ["sel.barReset", "Reset Selection Bar Position"], ["sel.carryClear", "Remove Carried Adjustments"]
     ]],
+    ["Gradient", "Texture", [
+        ["gradient.apply", "Apply Gradient"], ["gradient.cancel", "Cancel Gradient"], ["gradient.reverse", "Reverse Gradient"],
+        ["gradient.shape", "Gradient Rotate / Shape"], ["gradient.addColor", "Add Current Color To Gradient"]
+    ]],
     ["Model", "Model", [
-        ["model.uvEditor", "UV Editor"], ["model.shader", "Shader View"], ["model.night", "Day / Night"], ["model.remove", "Remove Model"],
+        ["model.uvEditor", "UV Editor"], ["model.shader", "Shader View"], ["model.night", "Day / Night"], ["model.pivot", "Orbit Center"], ["model.remove", "Remove Model"],
         ["uv.rotate", "Rotate UV"], ["uv.flip", "Flip UV"], ["uv.template", "UV Template Layer"],
         ["parts.prev", "Previous Part"], ["parts.next", "Next Part"], ["parts.visible", "Show / Hide Part"], ["parts.solo", "Solo Part"],
         ["parts.fold", "Expand / Collapse Part"], ["parts.foldAll", "Expand / Collapse All Parts"], ["parts.showAll", "Show All Parts"], ["slots.prev", "Previous Texture Slot"], ["slots.next", "Next Texture Slot"]
@@ -74,7 +78,9 @@ const SECTIONS: [section: string, context: string, defs: Def[]][] = [
         ["emitters.prev", "Previous Emitter"], ["emitters.next", "Next Emitter"], ["emitters.visible", "Show / Hide Emitter"], ["emitters.force", "Force"],
         ["spec.loop", "Loop"], ["spec.surface", "Surface"], ["spec.collide", "Collision"], ["spec.expire", "Expire On Contact"],
         ["spec.translucent", "Translucent"], ["spec.glow", "Fullbright"], ["spec.tabPrev", "Previous Code Tab"], ["spec.tabNext", "Next Code Tab"], ["spec.copyCode", "Copy Code"],
-        ["look.vanilla", "Copy Vanilla Sprites"], ["look.newSprite", "New Sprite"], ["look.pickSprite", "Add Sprite From Texture"]
+        ["look.vanilla", "Copy Vanilla Sprites"], ["look.newSprite", "New Sprite"], ["look.pickSprite", "Add Sprite From Texture"],
+        ["fx.play", "Play / Pause"], ["fx.move", "Preview Movement"], ["fx.box", "Entity Box"], ["fx.repeat", "Auto Repeat"],
+        ["fx.template", "Templates"], ["fx.import", "Import JSON"], ["fx.export", "Export JSON"]
     ]]
 ];
 
@@ -82,8 +88,8 @@ const SWITCHES = new Set([
     "layers.visible", "layers.solo", "layers.clip", "layers.collapse", "layers.maskEdit", "layers.filterAdd", "layers.sideTab",
     "layers.sectionList", "layers.sectionProps", "layers.sectionFilters",
     "frames.play", "frames.onion",
-    "brushes.overlap", "brushes.perfect", "brushes.shapeFill",
-    "model.uvEditor", "model.shader", "model.night",
+    "brushes.overlap", "brushes.perfect", "brushes.shapeFill", "gradient.shape",
+    "model.uvEditor", "model.shader", "model.night", "model.pivot",
     "parts.visible", "parts.solo", "parts.fold", "parts.foldAll",
     "emitters.visible", "spec.loop", "spec.surface", "spec.collide", "spec.expire", "spec.translucent", "spec.glow"
 ]);
@@ -100,16 +106,32 @@ function entry(map: ActionMap, id: string) {
     return typeof a === "function" ? { run: a, enabled: undefined } : a;
 }
 
+export const DocFocus = createContext(true);
+
+export function useDocFocus() {
+    const focused = useContext(DocFocus);
+    const ref = useRef(focused);
+    ref.current = focused;
+    return ref;
+}
+
+export function docQuery<T extends Element = HTMLElement>(selector: string) {
+    const root = document.querySelector("[data-doc-group][data-focused]");
+    return (root?.querySelector(selector) ?? document.querySelector(selector)) as T | null;
+}
+
 export function KeyActions({ map }: { map: ActionMap }) {
+    const focused = useContext(DocFocus);
     const ref = useRef(map);
     ref.current = map;
     const ids = Object.keys(map).filter(k => map[k]).sort().join("|");
     useEffect(() => {
+        if (!focused) return;
         const offs = ids.split("|").filter(Boolean).map(id => api().keys.handle(id,
             () => entry(ref.current, id)?.run(),
             () => { const e = entry(ref.current, id); return !!e && (!e.enabled || e.enabled()); }));
         return () => offs.forEach(f => f());
-    }, [ids]);
+    }, [ids, focused]);
     return null;
 }
 
@@ -127,4 +149,9 @@ export function cycle<T>(list: T[], current: T, step: number) {
 
 export function actionHint(id: string) {
     return api().keys.get(id).join(" / ");
+}
+
+export function KeyHint({ id }: { id: string }) {
+    const hint = actionHint(id);
+    return hint ? <span className="menuShortcut" style={{ marginLeft: "auto", paddingLeft: 16, paddingRight: 8 }}>{hint}</span> : null;
 }

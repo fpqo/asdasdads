@@ -1,4 +1,5 @@
 import type { SpecEntry } from "./particleSpec";
+import type { FxEntry } from "./fxModel";
 
 export type Shape = "point" | "line" | "circle" | "sphere" | "helix";
 export type Axis = "x" | "y" | "z";
@@ -28,7 +29,7 @@ export type Emitter = {
 
 export type CommandEntry = { kind: "command", id: string, name: string, version: string, interval: number, emitters: Emitter[] };
 export type LookEntry = { kind: "look", id: string, name: string, textures: string[], preview: Emitter };
-export type ParticleEntry = CommandEntry | LookEntry | SpecEntry;
+export type ParticleEntry = CommandEntry | LookEntry | SpecEntry | FxEntry;
 
 export const PARTICLE_PREFIX = "particle:";
 export const SHAPES: Shape[] = ["point", "line", "circle", "sphere", "helix"];
@@ -55,7 +56,7 @@ export function particleFile(e: ParticleEntry) {
 }
 
 export function particleIcon(e: ParticleEntry) {
-    return e.kind === "command" ? "terminal" : e.kind === "spec" ? "atom" : "burst";
+    return e.kind === "command" ? "terminal" : e.kind === "spec" ? "atom" : e.kind === "fx" ? "wand" : "burst";
 }
 
 export function mcVersion(v: string) {
@@ -79,6 +80,29 @@ export function modernSyntax(version: string) {
     if (p[0] > 1) return true;
     if (p[1] !== 20) return p[1] > 20;
     return p[2] >= 5;
+}
+
+const LEGACY_NAMES: Record<string, string> = {
+    poof: "explode", explosion: "largeexplode", explosion_emitter: "hugeexplosion", firework: "fireworksSpark", bubble: "bubble", splash: "splash",
+    fishing: "wake", underwater: "suspended", crit: "crit", enchanted_hit: "magicCrit", smoke: "smoke", large_smoke: "largesmoke", effect: "spell",
+    instant_effect: "instantSpell", entity_effect: "mobSpell", ambient_entity_effect: "mobSpellAmbient", witch: "witchMagic", dripping_water: "dripWater",
+    dripping_lava: "dripLava", angry_villager: "angryVillager", happy_villager: "happyVillager", mycelium: "townaura", note: "note", portal: "portal",
+    enchant: "enchantmenttable", flame: "flame", lava: "lava", cloud: "cloud", dust: "reddust", item_snowball: "snowballpoof", item_slime: "slime",
+    heart: "heart", barrier: "barrier", rain: "droplet", elder_guardian: "mobappearance", dragon_breath: "dragonbreath", end_rod: "endRod",
+    damage_indicator: "damageIndicator", sweep_attack: "sweepAttack", totem_of_undying: "totem", spit: "spit"
+};
+
+export function legacyCommand(version: string) {
+    const p = parts(version);
+    return !!p && p[0] === 1 && p[1] === 12;
+}
+
+export function legacyParticle(id: string) {
+    return LEGACY_NAMES[id] ?? null;
+}
+
+export function colorFromOffset(e: Emitter, version: string) {
+    return legacyCommand(version) && (e.particle === "dust" || e.particle === "entity_effect");
 }
 
 export function supportsTransition(version: string) {
@@ -158,7 +182,22 @@ export function shapePoints(e: Emitter): V3[] {
     return out;
 }
 
+function legacyCommands(e: Emitter, version: string) {
+    const name = legacyParticle(e.particle);
+    if (!name) return [];
+    const at = (p: V3) => `${rel(e.offset[0] + p[0])} ${rel(e.offset[1] + p[1])} ${rel(e.offset[2] + p[2])}`;
+    const mode = e.force ? " force" : "";
+    if (colorFromOffset(e, version)) {
+        const c = rgb(e.color);
+        if (e.particle === "dust" && c[0] < .001) c[0] = .001;
+        return shapePoints(e).map(p => `particle ${name} ${at(p)} ${c.map(num).join(" ")} 1 0${mode}`);
+    }
+    const tail = `${e.delta.map(num).join(" ")} ${num(Math.max(0, e.speed))} ${Math.max(0, Math.round(e.count))}${mode}`;
+    return shapePoints(e).map(p => `particle ${name} ${at(p)} ${tail}`);
+}
+
 export function emitterCommands(e: Emitter, version: string) {
+    if (legacyCommand(version)) return legacyCommands(e, version);
     const arg = particleArg(e, version);
     const tail = `${e.delta.map(num).join(" ")} ${num(Math.max(0, e.speed))} ${Math.max(0, Math.round(e.count))}${e.force ? " force" : ""}`;
     return shapePoints(e).map(p => `particle ${arg} ${rel(e.offset[0] + p[0])} ${rel(e.offset[1] + p[1])} ${rel(e.offset[2] + p[2])} ${tail}`);

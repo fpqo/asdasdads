@@ -1,12 +1,13 @@
 {
   "name": "ruinblocks",
-  "version": "0.2.0",
+  "version": "0.8.0",
   "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "vmrm-plugin build",
     "deploy": "vmrm-plugin install",
+    "pack": "vmrm-plugin pack",
     "dev": "vmrm-plugin dev"
   },
   "devDependencies": {

@@ -1,6 +1,6 @@
 export const SDK_VERSION = 1;
 
-export const PERMISSIONS = ["registerThemes", "registerProjectTypes", "readProjects", "storage", "exportFiles", "registerPixelTools", "registerBrushes", "readMinecraft", "modrinth", "registerNewItems", "registerAiTools", "customizeUi", "registerAssets"];
+export const PERMISSIONS = ["registerThemes", "registerProjectTypes", "readProjects", "storage", "exportFiles", "registerPixelTools", "registerBrushes", "readMinecraft", "modrinth", "registerNewItems", "registerAiTools", "customizeUi", "registerAssets", "runGradle", "buildVmrm"];
 
 export const EVENT_PERMISSIONS = {
     addThemes: "registerThemes",
@@ -10,6 +10,7 @@ export const EVENT_PERMISSIONS = {
     addNewItems: "registerNewItems",
     addAiTools: "registerAiTools",
     addAssets: "registerAssets",
+    addPanelEffects: "registerThemes",
     projectOpened: "readProjects",
     projectClosed: "readProjects",
     themeChanged: null
@@ -23,6 +24,16 @@ function text(v, max) {
 }
 
 const REL = /^(?!\/)(?![a-zA-Z]:)(?!.*(^|[\\/])\.\.([\\/]|$))[^\0]+$/;
+
+export const LANG = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i;
+
+export function validateLocale(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "must be an object of strings";
+    const entries = Object.entries(raw);
+    if (entries.length > 20000) return "has too many entries";
+    for (const [k, v] of entries) if (typeof v !== "string" || k.length > 2000 || v.length > 4000) return "must map each text to a string";
+    return null;
+}
 
 export function validateManifest(m) {
     const errors = [];
@@ -47,6 +58,13 @@ export function validateManifest(m) {
     }
     if (m.license !== undefined && !text(m.license, 100)) errors.push("license must be a string");
     if (m.page !== undefined && (typeof m.page !== "string" || !REL.test(m.page) || !/\.md$/i.test(m.page))) errors.push("page must be a relative .md path");
+    if (m.locales !== undefined) {
+        if (!m.locales || typeof m.locales !== "object" || Array.isArray(m.locales) || Object.keys(m.locales).length > 100) errors.push("locales must be an object of language code to .json path");
+        else for (const [lang, rel] of Object.entries(m.locales)) {
+            if (!LANG.test(lang)) errors.push("locales: invalid language code: " + lang);
+            if (typeof rel !== "string" || !REL.test(rel) || !/\.json$/i.test(rel)) errors.push("locales: " + lang + " must be a relative .json path");
+        }
+    }
     if (!Array.isArray(m.permissions)) errors.push("permissions must be an array");
     else for (const p of m.permissions) if (!PERMISSIONS.includes(p)) errors.push("unknown permission: " + p);
     return errors;

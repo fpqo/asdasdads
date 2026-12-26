@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import type { Stamp } from "./CubePreview";
 import type { PairCheck } from "./seams";
+import { CloseCorner } from "./icons";
+import { L } from "./i18n";
 
 export function tileRotation(tx: number, ty: number, seed: number, square: boolean) {
     if (tx === 0 && ty === 0) return 0;
@@ -66,7 +68,7 @@ export function drawTiles(target: HTMLCanvasElement, src: HTMLCanvasElement, L: 
 
 const EDGE = ["Top", "Right", "Bottom", "Left"];
 
-export function EdgePreview({ source, stamp, w, h, shift, limit, pairs }: { source: HTMLCanvasElement | null, stamp: Stamp, w: number, h: number, shift: number, limit: number, pairs?: PairCheck[] }) {
+export function EdgePreview({ source, stamp, w, h, shift, limit, pairs, onClose }: { source: HTMLCanvasElement | null, stamp: Stamp, w: number, h: number, shift: number, limit: number, pairs?: PairCheck[], onClose: () => void }) {
     const canvas = useRef<HTMLCanvasElement>(null);
     const gap = Math.max(1, Math.round(w / 8));
     const cw = 4 * 2 * w + 3 * gap, ch = 4 * h + 3 * gap;
@@ -107,14 +109,15 @@ export function EdgePreview({ source, stamp, w, h, shift, limit, pairs }: { sour
         <div data-edges onWheel={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()} style={{
             position: "absolute", right: 12 + shift, bottom: 30, zIndex: 2, padding: 6, display: "grid",
             gridTemplateColumns: `auto ${cw * scale}px`, gridTemplateRows: `auto ${ch * scale}px`, gap: 2,
-            border: "1px solid var(--subBorder)", backgroundColor: "var(--subSubBackground)"
+            border: "1px solid var(--subBorder)", backgroundColor: "var(--glass-subsub)"
         }}>
             <span />
+            <CloseCorner onClick={onClose} data="edges-close" />
             <div style={{ display: "flex" }}>
-                {EDGE.map(e => <span key={e} className="dim" style={{ fontSize: 10, width: (2 * w + gap) * scale, textAlign: "center", paddingLeft: w * scale }} title={"Right Tile: " + e}>{e[0]}</span>)}
+                {EDGE.map(e => <span key={e} className="dim" style={{ fontSize: 10, width: (2 * w + gap) * scale, textAlign: "center", paddingLeft: w * scale }} title={L("Right Tile: {side}", { side: L(e) })}>{e[0]}</span>)}
             </div>
             <div style={{ display: "flex", flexDirection: "column" }}>
-                {EDGE.map(e => <span key={e} className="dim" style={{ fontSize: 10, height: (h + gap) * scale, display: "flex", alignItems: "center", paddingRight: 4 }} title={"Left Tile: " + e}>{e[0]}</span>)}
+                {EDGE.map(e => <span key={e} className="dim" style={{ fontSize: 10, height: (h + gap) * scale, display: "flex", alignItems: "center", paddingRight: 4 }} title={L("Left Tile: {side}", { side: L(e) })}>{e[0]}</span>)}
             </div>
             <canvas ref={canvas} width={cw} height={ch} style={{ width: cw * scale, height: ch * scale, imageRendering: "pixelated", display: "block" }} />
         </div>

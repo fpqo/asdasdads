@@ -4,18 +4,30 @@ import { checkerStore, history, preloadRecentColors, saveRecentColors } from "./
 import { compositeLayers, compositeRegion, hexToValue, normalizeHex, sameLook, toImageData, type Layer, type Region } from "./layers";
 import { findLight, isMapPath, lightImage, newLight } from "./light";
 import { activeLayer, DEFAULT_COLOR, findTexture, K, nextSeq, remember, restore, updateTexture, type Snapshot } from "./texture";
-import { EMISSION, FILL, MOVE, outlineCells, PEN, PICKER, SEL_ELLIPSE, SEL_LASSO, SEL_RECT, SEL_WAND, SELECT_TOOLS, SHAPE_KIND, singleCell, stampCells, toolName, useBrushes, usePaintOptions } from "./brushes";
+import { EMISSION, FILL, GRADIENT, MOVE, outlineCells, PEN, PICKER, SEL_ELLIPSE, SEL_LASSO, SEL_RECT, SEL_WAND, SELECT_TOOLS, SHAPE_KIND, singleCell, stampCells, toolName, useBrushes, usePaintOptions, useShapes } from "./brushes";
+import { scriptShapeCells, type ShapeDef } from "./jsShape";
 import { CarryBadge, SelectionBar } from "./selectionBar";
+import { useGradient } from "./gradientTool";
 import { commitPixels, drawStroke, emitLive, fillStroke, finishStroke, layerTarget, line, onLiveStroke, pickColor, resetStroke, startStroke, strokeCells, unionRegion, type Stroke } from "./paint";
 import { constrain, shapeCells, type Cell } from "./shapes";
+import { boxOf, RectSize, type Box } from "./rectSize";
 import { combine, edgePath, ellipseMask, modeOf, polygonMask, rectMask, selectionStore, shiftMask, useSelection, wandMask, type SelectMode } from "./selection";
-import { EditorKeys, ToolRadial, ToolStrip, toolHeld, useBrushWheel, useToolKeys, type RadialMode } from "./editorUi";
+import { EDGE_FLEX, EditorKeys, ToolRadial, ToolStrip, toolHeld, useToolbarEdge, useBrushWheel, useToolKeys, type RadialMode } from "./editorUi";
 import type { PackData } from "./pack";
-import { onFit, useCanvasView } from "./canvasView";
+import { useSavedView, type BgMode } from "./ModelDoc";
+
+function backdrop(mode: BgMode, color: string, checker: { a: string, b: string }, scale: number): React.CSSProperties {
+    if (mode === "clear") return { backgroundColor: "transparent" };
+    if (mode === "color") return { backgroundColor: color };
+    return { backgroundColor: checker.b, backgroundImage: `conic-gradient(${checker.a} 25%, transparent 0 50%, ${checker.a} 0 75%, transparent 0)`, backgroundSize: `${scale * 2}px ${scale * 2}px` };
+}
+import { canvasView, onFit, useCanvasView } from "./canvasView";
 import { CubePreview, type Stamp } from "./CubePreview";
 import { ShaderPreview } from "./ShaderPreview";
 import { drawTiles, EdgePreview, tileLayout, tileRotation, unrotate } from "./tiles";
 import { SeamBadge, SeamOverlay, useSeamReport } from "./seamView";
+import { L } from "./i18n";
+import { ReferenceWindows } from "./refImages";
 
 const LEVELS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128];
 
@@ -66,7 +78,7 @@ export function useRecentColor(shared: DocumentProps<PackData>["shared"]) {
 
 type RadialState = { x: number, y: number, mode: RadialMode };
 type Selecting = { tool: string, mode: SelectMode, start: [number, number], end: [number, number], points: [number, number][] };
-type Shaping = { kind: "line" | "rect" | "ellipse", start: Cell, end: Cell, shift: boolean, region: Region | null };
+type Shaping = { kind: "line" | "rect" | "ellipse" | "custom", start: Cell, end: Cell, shift: boolean, region: Region | null, def?: ShapeDef };
 type Moving = { start: [number, number], base: number[], cleared: number[], float: number[], sel: Uint8Array, hadSel: boolean, layerId: string, offset: [number, number], out: number[] | null };
 
 export function CanvasDoc(props: DocumentProps<PackData>) {
@@ -80,6 +92,7 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
     const stroke = useRef<Stroke | null>(null);
     const moving = useRef<Moving | null>(null);
     const shaping = useRef<Shaping | null>(null);
+    const [shapeBox, setShapeBox] = useState<Box | null>(null);
     const lastClick = useRef<{ texId: string, c: [number, number] } | null>(null);
     const prevTool = useRef(PEN);
     const [scale, setScale] = useState(8);
@@ -99,26 +112,35 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
     const painted = useRef<{ layers: Layer[], w: number, h: number } | null>(null);
     const lightCanvas = useRef<HTMLCanvasElement>(null);
     const hoverCell = useRef<string>("");
+    const hoverTex = useRef<Cell | null>(null);
     const [areaSize, setAreaSize] = useState({ w: 0, h: 0 });
-    const cellTile = useRef("");
-    const lastTile = useRef("");
+    const lastRaw = useRef<Cell | null>(null);
     const [radial, setRadial] = useState<RadialState | null>(null);
     const [selecting, setSelectingState] = useState<Selecting | null>(null);
     const selectingRef = useRef<Selecting | null>(null);
     const setSelecting = (s: Selecting | null) => { selectingRef.current = s; setSelectingState(s); };
     const { brush, setting, tool, setTool } = useBrushes(shared);
     const { perfect, filled } = usePaintOptions(shared);
+    const { shape } = useShapes(shared);
     const [color, setColor] = shared.use<string>(K.color, DEFAULT_COLOR);
     const [maskEdit] = shared.use<boolean>(K.maskEdit, false);
     const [onion] = shared.use<boolean>(K.onion, false);
     const checker = useSyncExternalStore(checkerStore.subscribe, checkerStore.get);
+    const [bgMode] = shared.use<BgMode>(K.modelBg, "checker");
+    const [bgColor] = shared.use<string>(K.modelBgColor, "#808080");
+    const [pixelGrid] = shared.use<boolean>(K.modelGrid, false);
     const sel = useSelection(tex.id);
     const rememberColor = useRecentColor(shared);
     const wheel = useBrushWheel(shared);
     const onMask = layer.kind !== "normal" || maskEdit;
     const light = findLight(data, tex);
     const lightOn = tool === EMISSION && !isMapPath(tex.path);
+    const gradFoot = useMemo(() => outlineCells(brush, setting.size), [brush, setting.size]);
+    const grad = useGradient({ projectId: project.id, setData, shared, tex, layer, mask: onMask, sel, color, active: tool === GRADIENT, footprint: gradFoot });
+    const freeTool = !(tool === FILL || tool === PICKER || SELECT_TOOLS.includes(tool) || (tool === GRADIENT && !grad.brushy));
     useToolKeys(shared, "texture");
+    const [toolbarEdge] = useToolbarEdge(shared);
+    useSavedView(shared, project.id);
     const areaRef = useCallback((el: HTMLDivElement | null) => { area.current = el; wheel.ref(el); }, []);
 
     useEffect(() => {
@@ -145,7 +167,7 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
         if (!el) return;
         function wheel(e: WheelEvent) {
             if (e.shiftKey || e.ctrlKey || e.altKey) return;
-            if ((e.target as Element).closest?.("[data-cube]")) return;
+            if ((e.target as Element).closest?.("[data-cube], [data-float]")) return;
             e.preventDefault();
             const r = el!.getBoundingClientRect();
             const px = e.clientX - (r.left + r.width / 2), py = e.clientY - (r.top + r.height / 2);
@@ -228,7 +250,7 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
         syncTiles();
     }
 
-    function startLight(e: React.PointerEvent<HTMLCanvasElement>, c: [number, number]) {
+    function startLight(e: React.PointerEvent<HTMLElement>, c: [number, number]) {
         if (isMapPath(tex.path)) return;
         e.currentTarget.setPointerCapture(e.pointerId);
         let lt = light;
@@ -265,8 +287,10 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
         s.end = end;
         s.shift = shift;
         const to = shift ? constrain(s.kind, s.start, end) : end;
+        setShapeBox(s.kind === "rect" ? boxOf(s.start, to) : null);
         resetStroke(st, s.region);
-        const r = strokeCells(st, shapeCells(s.kind, s.start, to, filled), false);
+        const cells = s.kind === "custom" ? (s.def ? scriptShapeCells(s.def, s.start, to, filled) : []) : shapeCells(s.kind, s.start, to, filled);
+        const r = strokeCells(st, cells.map(texCell), false);
         const all = unionRegion(s.region, r);
         s.region = r;
         if (all) {
@@ -275,7 +299,7 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
         }
     }
 
-    function beginShape(e: React.PointerEvent<HTMLCanvasElement>) {
+    function beginShape(e: React.PointerEvent<HTMLElement>) {
         e.currentTarget.setPointerCapture(e.pointerId);
         remember(project.id, tex);
         const st = startStroke({ brush, setting, tool: PEN, color: hexToValue(color), mask: onMask, layerId: layer.id, sel }, tex, layer);
@@ -283,7 +307,7 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
         rememberColor();
         stroke.current = st;
         const start = rawCell(e);
-        shaping.current = { kind: SHAPE_KIND[tool], start, end: start, shift: e.shiftKey, region: null };
+        shaping.current = { kind: SHAPE_KIND[tool], start, end: start, shift: e.shiftKey, region: null, def: SHAPE_KIND[tool] === "custom" ? shape : undefined };
         drawShape(start, e.shiftKey);
     }
 
@@ -294,23 +318,23 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
         if (onionLayers) onionCanvas.current?.getContext("2d")?.putImageData(toImageData(compositeLayers(onionLayers, tex.w, tex.h), tex.w, tex.h), 0, 0);
     }, [onionLayers]);
 
-    function cell(e: { clientX: number, clientY: number }, clamp = false): [number, number] | null {
-        const r = canvas.current!.getBoundingClientRect();
-        let x = Math.floor((e.clientX - r.left) / r.width * tex.w);
-        let y = Math.floor((e.clientY - r.top) / r.height * tex.h);
-        cellTile.current = "0,0";
-        if (view.loop && !clamp && tool !== MOVE) {
-            const tx = Math.floor(x / tex.w), ty = Math.floor(y / tex.h);
-            cellTile.current = tx + "," + ty;
-            x -= tx * tex.w;
-            y -= ty * tex.h;
-            if (view.rotate) [x, y] = unrotate(tileRotation(tx, ty, view.seed, tex.w === tex.h), x, y, tex.w, tex.h);
-            return [x, y];
-        }
-        if (clamp) {
-            x = Math.max(0, Math.min(tex.w - 1, x));
-            y = Math.max(0, Math.min(tex.h - 1, y));
-        }
+    function texCell(raw: Cell): Cell {
+        if (!view.loop) return raw;
+        const tx = Math.floor(raw[0] / tex.w), ty = Math.floor(raw[1] / tex.h);
+        const x = raw[0] - tx * tex.w, y = raw[1] - ty * tex.h;
+        return view.rotate ? unrotate(tileRotation(tx, ty, view.seed, tex.w === tex.h), x, y, tex.w, tex.h) : [x, y];
+    }
+
+    function tileTurn(raw: Cell) {
+        if (!view.loop || !view.rotate) return 0;
+        return tileRotation(Math.floor(raw[0] / tex.w), Math.floor(raw[1] / tex.h), view.seed, tex.w === tex.h);
+    }
+
+    function cell(e: { clientX: number, clientY: number }, clamp = false, free = false): [number, number] | null {
+        const [x, y] = rawCell(e);
+        if (clamp) return [Math.max(0, Math.min(tex.w - 1, x)), Math.max(0, Math.min(tex.h - 1, y))];
+        if (view.loop && tool !== MOVE) return texCell([x, y]);
+        if (free) return [x, y];
         return x < 0 || y < 0 || x >= tex.w || y >= tex.h ? null : [x, y];
     }
 
@@ -355,7 +379,7 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
         if (m.hadSel) selectionStore.set(tex.id, shiftMask(m.sel, tex.w, tex.h, dx, dy));
     }
 
-    function down(e: React.PointerEvent<HTMLCanvasElement>) {
+    function down(e: React.PointerEvent<HTMLElement>) {
         if (e.button === 2) {
             e.preventDefault();
             setRadial({ x: e.clientX, y: e.clientY, mode: e.ctrlKey ? "colors" : e.shiftKey ? "recent" : "tools" });
@@ -368,8 +392,14 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
             setSelecting({ tool, mode: modeOf(e), start: c, end: c, points: [point(e)] });
             return;
         }
-        const c = cell(e);
+        if (tool === GRADIENT && (grad.pen || !e.altKey)) {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            grad.down(point(e), e);
+            return;
+        }
+        const c = cell(e, false, freeTool && !e.altKey);
         if (!c) return;
+        lastRaw.current = rawCell(e);
         if (tool === SEL_WAND) {
             const src = onMask ? layerTarget(tex, layer, true) : layerTarget(tex, layer, false);
             selectionStore.set(tex.id, combine(sel, wandMask(src, tex.w, tex.h, c[0], c[1]), modeOf(e)));
@@ -392,7 +422,6 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
         remember(project.id, tex);
         const st = startStroke({ brush, setting, tool, color: hexToValue(color), mask: onMask, layerId: layer.id, sel }, tex, layer);
         st.wrap = view.loop;
-        lastTile.current = cellTile.current;
         if (tool === PEN || tool === FILL) rememberColor();
         if (tool === FILL) {
             const out = fillStroke(st, c[0], c[1]);
@@ -406,29 +435,31 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
         if (r) paintRegion(st, r);
     }
 
-    function showHover(c: [number, number] | null) {
-        const key = c ? c.join(",") : "";
+    function showHover(raw: Cell | null, c: Cell | null) {
+        const k = raw && c ? tileTurn(raw) : 0;
+        const key = raw && c ? [raw[0], raw[1], c[0], c[1], k].join(",") : "";
         if (key === hoverCell.current) return;
         hoverCell.current = key;
+        hoverTex.current = raw && c;
         const g = hoverRef.current;
         if (!g) return;
-        if (c) {
-            g.setAttribute("transform", `translate(${c[0]} ${c[1]})`);
+        if (raw && c) {
+            g.setAttribute("transform", `translate(${raw[0]} ${raw[1]})` + (k ? ` rotate(${k * 90} .5 .5)` : ""));
             drawHover(c);
             g.style.display = "";
         } else g.style.display = "none";
     }
 
     useEffect(() => {
-        if (hoverCell.current) drawHover(hoverCell.current.split(",").map(Number) as [number, number]);
-    }, [brush, setting.size, setting.opacity, tool]);
+        if (hoverTex.current) drawHover(hoverTex.current);
+    }, [brush, setting.size, setting.opacity, tool, grad.brushy]);
 
     function drawHover(c: [number, number]) {
         const g = hoverFill.current;
         if (!g) return;
-        const brushy = !(tool === FILL || tool === PICKER || SELECT_TOOLS.includes(tool));
+        const brushy = !(tool === FILL || tool === PICKER || SELECT_TOOLS.includes(tool) || (tool === GRADIENT && !grad.brushy));
         const moving = brushy && (!!brush.stamp || !!brush.pattern);
-        const key = [moving ? c.join(",") : "", brushy, brush.key, setting.size, setting.opacity].join("|");
+        const key = [moving ? c.join(",") : "", brushy, brush.key, setting.size, setting.opacity, setting.angle, setting.sizeJitter, setting.angleJitter, setting.angleStep, setting.scatter].join("|");
         if (key === hoverKey.current) return;
         hoverKey.current = key;
         if (!brushy) { g.innerHTML = ""; return; }
@@ -436,7 +467,7 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
         const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
         const alpha = .2 + .4 * setting.opacity / 100;
         const levels = new Map<number, string[]>();
-        for (const [dx, dy, s] of stampCells(brush, setting.size, c[0], c[1], rnd)) {
+        for (const [dx, dy, s] of stampCells(brush, setting.size, c[0], c[1], rnd, { angle: setting.angle })) {
             if (s <= 0) continue;
             const q = Math.max(1, Math.round(s * 20));
             const list = levels.get(q) ?? [];
@@ -446,9 +477,9 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
         g.innerHTML = [...levels].map(([q, d]) => `<path d="${d.join("")}" fill="#ffffff" fill-opacity="${(q / 20 * alpha).toFixed(3)}"/>`).join("");
     }
 
-    function move(e: React.PointerEvent<HTMLCanvasElement>) {
-        const c = cell(e);
-        showHover(cellTile.current === "0,0" ? c : null);
+    function move(e: React.PointerEvent<HTMLElement>) {
+        const raw = rawCell(e);
+        showHover(raw, cell(e, false, freeTool));
         const selecting = selectingRef.current;
         if (selecting && e.buttons & 1) {
             const end = cell(e, true)!;
@@ -462,21 +493,27 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
             updateMove(cell(e, true)!);
             return;
         }
+        if (grad.busy() && e.buttons & 1) {
+            grad.move(point(e), e);
+            return;
+        }
         if (shaping.current && e.buttons & 1) {
             drawShape(rawCell(e), e.shiftKey);
             return;
         }
-        if (!last.current || !stroke.current || !(e.buttons & 1) || !c) return;
-        if (c[0] === last.current[0] && c[1] === last.current[1] && cellTile.current === lastTile.current) return;
+        if (!last.current || !stroke.current || !(e.buttons & 1)) return;
+        const prev = lastRaw.current ?? raw;
+        if (raw[0] === prev[0] && raw[1] === prev[1]) return;
         const st = stroke.current;
-        const jumped = cellTile.current !== lastTile.current;
-        lastTile.current = cellTile.current;
-        const r = jumped ? strokeCells(st, [c], false) : strokeCells(st, line(last.current[0], last.current[1], c[0], c[1]), true);
+        const cells = line(prev[0], prev[1], raw[0], raw[1]).map(texCell);
+        lastRaw.current = raw;
+        const r = strokeCells(st, cells, true);
         if (r) paintRegion(st, r);
-        last.current = c;
+        last.current = cells[cells.length - 1];
     }
 
     function finish() {
+        grad.up();
         const m = moving.current;
         if (m?.out) commitPixels(setData, tex.id, m.layerId, false, m.out);
         if (stroke.current) finishStroke(setData, stroke.current);
@@ -487,12 +524,13 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
             if (s.kind === "line" && to[0] >= 0 && to[1] >= 0 && to[0] < tex.w && to[1] < tex.h) lastClick.current = { texId: tex.id, c: to };
         }
         shaping.current = null;
+        setShapeBox(null);
         moving.current = null;
         last.current = null;
         stroke.current = null;
     }
 
-    function end(e: React.PointerEvent<HTMLCanvasElement>) {
+    function end(e: React.PointerEvent<HTMLElement>) {
         const cur = selectingRef.current;
         const selecting = cur && { ...cur, end: cell(e, true)!, points: cur.tool === SEL_LASSO ? [...cur.points, point(e)] : cur.points };
         if (selecting) {
@@ -504,7 +542,16 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
         finish();
     }
 
-    const single = tool === FILL || tool === PICKER || SELECT_TOOLS.includes(tool);
+    function paintTarget(e: React.PointerEvent<HTMLElement>) {
+        const t = e.target as Element;
+        return t === e.currentTarget || !!t.matches?.("[data-canvas], [data-tiles]");
+    }
+
+    function busy() {
+        return !!(stroke.current || selectingRef.current || moving.current || shaping.current || grad.busy());
+    }
+
+    const single = !freeTool;
     const outline = useMemo(() => outlinePath(single ? [[0, 0]] : outlineCells(brush, setting.size)), [brush, setting.size, single]);
 
     const shown = selecting ? combine(sel, selectionOf(selecting), selecting.mode) : sel;
@@ -513,53 +560,57 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
     const cursor = tool === MOVE ? "move" : "crosshair";
 
     return (
-        <div style={{ height: "100%", width: "100%", display: "flex" }}>
-            <ToolStrip shared={shared} screen="texture" />
-            <div ref={areaRef} data-canvas-area data-zoom={scale} style={{ flex: 1, minWidth: 0, height: "100%", display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden", position: "relative", cursor: pan.current ? "grabbing" : undefined }}
+        <div data-editor-root style={{ height: "100%", width: "100%", display: "flex", flexDirection: EDGE_FLEX[toolbarEdge] }}>
+            <ToolStrip shared={shared} screen="texture" beside={grad.strip} />
+            <div ref={areaRef} data-canvas-area data-zoom={scale} style={{ flex: 1, minWidth: 0, minHeight: 0, height: "100%", display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden", position: "relative", cursor: pan.current ? "grabbing" : cursor }}
                 onPointerDown={e => {
-                    if (e.button !== 1) return;
-                    e.preventDefault();
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                    pan.current = { x: e.clientX, y: e.clientY, ox: offset[0], oy: offset[1] };
+                    if (e.button === 1) {
+                        e.preventDefault();
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        pan.current = { x: e.clientX, y: e.clientY, ox: offset[0], oy: offset[1] };
+                        return;
+                    }
+                    if (paintTarget(e)) down(e);
                 }}
                 onPointerMove={e => {
                     const p = pan.current;
-                    if (!p) return;
-                    manual.current = true;
-                    setOffset([p.ox + e.clientX - p.x, p.oy + e.clientY - p.y]);
+                    if (p) {
+                        manual.current = true;
+                        setOffset([p.ox + e.clientX - p.x, p.oy + e.clientY - p.y]);
+                        return;
+                    }
+                    if (busy() || paintTarget(e)) move(e);
+                    else showHover(null, null);
                 }}
-                onPointerUp={e => { if (e.button === 1) pan.current = null; }}
+                onPointerUp={e => {
+                    if (e.button === 1) pan.current = null;
+                    else if (busy()) end(e);
+                }}
+                onLostPointerCapture={finish}
+                onPointerLeave={() => showHover(null, null)}
                 onAuxClick={e => e.preventDefault()}>
                 {layout && (
                     <canvas ref={tilesCanvas} data-tiles
-                        onPointerDown={down}
-                        onPointerMove={move}
-                        onPointerUp={end}
-                        onLostPointerCapture={finish}
                         style={{
                             position: "absolute", left: layout.left, top: layout.top, width: layout.cols * sw, height: layout.rows * sh, imageRendering: "pixelated", cursor,
-                            backgroundColor: checker.b,
-                            backgroundImage: `conic-gradient(${checker.a} 25%, transparent 0 50%, ${checker.a} 0 75%, transparent 0)`,
-                            backgroundSize: `${scale * 2}px ${scale * 2}px`,
+                            ...backdrop(bgMode, bgColor, checker, scale),
                             backgroundPosition: `${(layout.left - x0) % (scale * 2)}px ${(layout.top - y0) % (scale * 2)}px`
                         }} />
                 )}
                 <div style={{
                     position: "relative", ...size, flexShrink: 0,
                     transform: `translate(${offset[0]}px, ${offset[1]}px)`,
-                    backgroundColor: checker.b,
-                    backgroundImage: `conic-gradient(${checker.a} 25%, transparent 0 50%, ${checker.a} 0 75%, transparent 0)`,
-                    backgroundSize: `${scale * 2}px ${scale * 2}px`,
+                    ...backdrop(bgMode, bgColor, checker, scale),
                     outline: onMask ? "2px solid var(--chosenWindowButtonBackground)" : "1px solid var(--primaryBorder)"
                 }}>
                     {onionLayers && <canvas ref={onionCanvas} width={tex.w} height={tex.h} data-onion style={{ position: "absolute", inset: 0, ...size, imageRendering: "pixelated", opacity: .3, pointerEvents: "none" }} />}
                     <canvas ref={canvasRef} width={tex.w} height={tex.h} data-canvas
-                        onPointerDown={down}
-                        onPointerMove={move}
-                        onPointerUp={end}
-                        onLostPointerCapture={finish}
-                        onPointerLeave={() => showHover(null)}
                         style={{ position: "absolute", inset: 0, ...size, imageRendering: "pixelated", cursor }} />
+                    {pixelGrid && scale >= 4 && <div data-pixel-grid style={{
+                        position: "absolute", inset: 0, pointerEvents: "none",
+                        backgroundImage: "linear-gradient(to right, rgba(0,0,0,.35) 1px, transparent 1px), linear-gradient(to bottom, rgba(0,0,0,.35) 1px, transparent 1px)",
+                        backgroundSize: `${scale}px ${scale}px`
+                    }} />}
                     {lightOn && <canvas ref={lightCanvas} width={tex.w} height={tex.h} data-light style={{ position: "absolute", inset: 0, ...size, imageRendering: "pixelated", pointerEvents: "none" }} />}
                     <svg viewBox={`0 0 ${tex.w} ${tex.h}`} preserveAspectRatio="none" data-outline style={{ position: "absolute", inset: 0, ...size, pointerEvents: "none", overflow: "visible" }}>
                             {ants && <path d={ants} stroke="#000000" strokeWidth={1} vectorEffect="non-scaling-stroke" fill="none" data-selection />}
@@ -571,12 +622,14 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
                             {selecting?.tool === SEL_LASSO && (
                                 <polyline points={selecting.points.map(p => p.join(",")).join(" ")} stroke="#ffffff" strokeWidth={1} vectorEffect="non-scaling-stroke" fill="none" />
                             )}
+                            {grad.overlay}
                             <g ref={hoverRef} style={{ display: "none" }} data-hover>
                                 <g ref={hoverFill} data-hover-fill />
                                 <path d={outline} stroke="rgba(0,0,0,.6)" strokeWidth={3} vectorEffect="non-scaling-stroke" fill="none" />
                                 <path d={outline} stroke="#ffffff" strokeWidth={1} vectorEffect="non-scaling-stroke" fill="none" />
                             </g>
                     </svg>
+                    <RectSize box={selecting?.tool === SEL_RECT ? boxOf(selecting.start, selecting.end, tex.w, tex.h) : shapeBox ?? grad.box} w={tex.w} h={tex.h} />
                 </div>
                 {layout && view.seams && (
                     <div data-seams style={{
@@ -590,15 +643,17 @@ export function CanvasDoc(props: DocumentProps<PackData>) {
                 {report && view.check && areaSize.w > 0 && <SeamOverlay report={report} area={areaSize} x0={x0} y0={y0} scale={scale} layout={layout} rotate={view.rotate} seed={view.seed} />}
                 {report && view.check && <SeamBadge report={report} rotate={checkRotate} />}
                 {wheel.hud}
-                {view.cube && <CubePreview source={mainCanvas} stamp={stamp} w={tex.w} h={tex.h} />}
-                {view.shader && <ShaderPreview data={data} setData={setData} path={tex.path} bottom={30 + (view.cube ? 232 : 0)} />}
-                {view.edges && tex.w === tex.h && <EdgePreview source={mainCanvas} stamp={stamp} w={tex.w} h={tex.h} pairs={view.check ? report?.pairs : undefined} shift={view.cube ? 232 : 0} limit={areaSize.w * .45 - (view.cube ? 232 : 0)} />}
+                {view.cube && <CubePreview source={mainCanvas} stamp={stamp} w={tex.w} h={tex.h} onClose={() => canvasView.set({ cube: false })} />}
+                {view.shader && <ShaderPreview data={data} setData={setData} path={tex.path} bottom={30 + (view.cube ? 232 : 0)} onClose={() => canvasView.set({ shader: false })} />}
+                {view.edges && tex.w === tex.h && <EdgePreview source={mainCanvas} stamp={stamp} w={tex.w} h={tex.h} pairs={view.check ? report?.pairs : undefined} shift={view.cube ? 232 : 0} limit={areaSize.w * .45 - (view.cube ? 232 : 0)} onClose={() => canvasView.set({ edges: false })} />}
                 <div className="dim small" data-status style={{ position: "absolute", left: 10, bottom: 6 }}>
-                    {toolName(tool)} · {brush.name} · {setting.size}px · {setting.opacity}% · {layer.name}{onMask ? " · Mask" : ""}{tex.frames.length > 1 ? ` · Frame ${tex.frame + 1}/${tex.frames.length}` : ""} · {tex.w}×{tex.h} · {normalizeHex(color)}
+                    {L(toolName(tool))} · {brush.name} · {setting.size}px · {setting.opacity}% · {layer.name}{onMask ? L(" · Mask") : ""}{tex.frames.length > 1 ? " · " + L("Frame {n}/{total}", { n: tex.frame + 1, total: tex.frames.length }) : ""} · {tex.w}×{tex.h} · {normalizeHex(color)}
                 </div>
+                <ReferenceWindows data={data} setData={setData} shared={shared} doc={tex.id} openBeside={props.openBeside} />
                 <EditorKeys shared={shared} />
                 <CarryBadge />
-                {sel && !selecting && <SelectionBar projectId={project.id} setData={setData} tex={tex} layer={layer} mask={onMask} sel={sel} color={color} />}
+                {grad.bar}
+                {sel && !selecting && tool !== GRADIENT && <SelectionBar projectId={project.id} setData={setData} tex={tex} layer={layer} mask={onMask} sel={sel} color={color} />}
                 {radial && <ToolRadial shared={shared} x={radial.x} y={radial.y} mode={radial.mode} onClose={() => setRadial(null)} />}
             </div>
         </div>

@@ -82,7 +82,7 @@ function buildAtlas(sets: Map<string, Sprite[]>): Atlas {
     return { tex, rects };
 }
 
-function grid() {
+export function grid() {
     const g = new THREE.Group();
     const pts: number[] = [];
     for (let i = -4; i <= 4; i++) pts.push(i, 0, -4, i, 0, 4, -4, 0, i, 4, 0, i);

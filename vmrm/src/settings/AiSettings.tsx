@@ -44,7 +44,7 @@ export function AiSettings() {
                 <span title={s.error ?? (s.running ? "Running" : "Off")} data-ai-state={s.error ? "error" : s.running ? "on" : "off"}
                     style={{ width: 8, height: 8, marginRight: 8, backgroundColor: state }} />
                 <BarButton title={s.enabled ? "Turn Off" : "Turn On"} onClick={() => apply(!s.enabled)}>
-                    <span data-ai-toggle={s.enabled ? "on" : "off"} style={{ display: "flex", width: 26, height: 12, padding: 2, boxSizing: "border-box", backgroundColor: s.enabled ? "var(--chosenWindowButtonBackground)" : "var(--subSubBackground)", border: "1px solid var(--primaryBorder)", justifyContent: s.enabled ? "flex-end" : "flex-start" }}>
+                    <span data-ai-toggle={s.enabled ? "on" : "off"} style={{ display: "flex", width: 26, height: 12, padding: 2, boxSizing: "border-box", backgroundColor: s.enabled ? "var(--glass-chosen)" : "var(--glass-subsub)", border: "1px solid var(--primaryBorder)", justifyContent: s.enabled ? "flex-end" : "flex-start" }}>
                         <span style={{ width: 8, height: 6, backgroundColor: s.enabled ? "var(--stressText)" : "var(--darkText)" }} />
                     </span>
                 </BarButton>

@@ -1,5 +1,5 @@
 import { api } from "./runtime";
-import { mcVersion } from "./particles";
+import { legacyCommand, mcVersion } from "./particles";
 
 const LINES: [format: number, versions: string[]][] = [
     [1, ["1.6.1", "1.6.2", "1.6.4", "1.7.2", "1.7.4", "1.7.5", "1.7.6", "1.7.7", "1.7.8", "1.7.9", "1.7.10", "1.8", "1.8.1", "1.8.2", "1.8.3", "1.8.4", "1.8.5", "1.8.6", "1.8.7", "1.8.8", "1.8.9"]],
@@ -26,7 +26,8 @@ const LINES: [format: number, versions: string[]][] = [
     [69, ["1.21.9", "1.21.10"]],
     [75, ["1.21.11"]],
     [84, ["26.1", "26.1.1", "26.1.2"]],
-    [88, ["26.2"]]
+    [88, ["26.2"]],
+    [97, ["26.3"]]
 ];
 
 const FORMATS = new Map(LINES.flatMap(([f, vs]) => vs.map(v => [v, f] as const)));
@@ -67,7 +68,7 @@ export function hasFolder(version: string, folder: string) {
 }
 
 export function particleCommands(version: string) {
-    return !version || atLeast(version, "1.13");
+    return !version || atLeast(version, "1.13") || legacyCommand(version);
 }
 
 export function particleLooks(version: string) {

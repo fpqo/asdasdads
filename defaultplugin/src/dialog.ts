@@ -1,3 +1,5 @@
+import { L } from "./i18n";
+
 export type DialogCheck = { id: string, label: string, value: boolean };
 export type DialogButton = { id: string, label: string, primary?: boolean };
 
@@ -43,7 +45,7 @@ export function askDialog(o: { text: string, checks?: DialogCheck[], buttons: Di
             box2.checked = c.value;
             box2.dataset.check = c.id;
             box2.onchange = () => { state[c.id] = box2.checked; };
-            row.append(box2, document.createTextNode(c.label));
+            row.append(box2, document.createTextNode(L(c.label)));
             box.appendChild(row);
         }
         const buttons = document.createElement("div");
@@ -55,7 +57,7 @@ export function askDialog(o: { text: string, checks?: DialogCheck[], buttons: Di
         };
         for (const b of [...o.buttons, { id: "", label: "Cancel" }]) {
             const el = document.createElement("div");
-            el.textContent = b.label;
+            el.textContent = L(b.label);
             el.dataset.dialogButton = b.id || "cancel";
             Object.assign(el.style, { padding: "5px 14px", cursor: "pointer", outline: "1px solid var(--primaryBorder)", backgroundColor: (b as DialogButton).primary ? "var(--chosenWindowButtonBackground)" : "var(--subSubBackground)", color: (b as DialogButton).primary ? "var(--stressText)" : "var(--primaryText)" });
             el.onclick = () => done(b.id ? { button: b.id, checks: { ...state }, value: picked } : null);

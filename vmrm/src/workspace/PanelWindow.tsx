@@ -10,6 +10,8 @@ import { notice, showNotice, useStore } from "../system/store";
 import { sharedFor } from "../system/shared";
 import { EVENTS, onEvent } from "../system/windows";
 import { ErrorBoundary } from "../ui/common";
+import { PanelWindowLook } from "./Docks";
+import { useTr } from "../system/i18n";
 import { actionKeys, allKeyActions, createHold, eventBinding, matchesBinding, runHandlers, typing } from "../system/keys";
 
 export default function PanelWindow({ project, panelId, TitleBar }: {
@@ -19,6 +21,7 @@ export default function PanelWindow({ project, panelId, TitleBar }: {
 }) {
     const types = useStore(projectTypes);
     const message = useStore(notice);
+    const tr = useTr();
     const type = project && types.find(t => t.key === project.type);
     const panel = type?.panels?.find(p => p.id === panelId);
     const shared = project ? sharedFor(project.id) : null;
@@ -95,7 +98,8 @@ export default function PanelWindow({ project, panelId, TitleBar }: {
 
     return (
         <>
-            <TitleBar title={panel.title} />
+            <TitleBar title={tr(type.plugin, panel.title)} />
+            <PanelWindowLook id={panel.id} />
             <div className="panelWindow">
                 <ErrorBoundary resetKey={panel.id}>
                     <C {...ctx} dock="window" popOut={() => { }} />

@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>VMRM</title>
+    <style>html, body { margin: 0; background-color: var(--primaryBackground, #263238); }</style>
+    <script>
+      try {
+        var t = JSON.parse(localStorage.getItem("vmrm.themeBoot") || "null");
+        if (t) for (var k in t) if (/^[a-zA-Z][\w-]*$/.test(k) && typeof t[k] === "string") document.documentElement.style.setProperty("--" + k, t[k]);
+      } catch (e) { }
+    </script>
   </head>
 
   <body>

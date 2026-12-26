@@ -8,6 +8,7 @@ import type { PackData } from "./pack";
 import { DEFAULT_ANIM, newLayer, uid, type Texture } from "./layers";
 import { newLight } from "./light";
 import type { DocumentProps } from "vmrm-sdk";
+import { L } from "./i18n";
 
 type Slot = { id: string | null, w: number, h: number, tex: THREE.DataTexture };
 const KEYS = ["albedo", "spec", "normal"] as const;
@@ -33,7 +34,7 @@ function flatNormal(tex: Texture): Texture {
     };
 }
 
-export function ShaderPreview({ data, setData, path, bottom }: { data: PackData, setData: DocumentProps<PackData>["setData"], path: string, bottom: number }) {
+export function ShaderPreview({ data, setData, path, bottom, onClose }: { data: PackData, setData: DocumentProps<PackData>["setData"], path: string, bottom: number, onClose: () => void }) {
     const host = useRef<HTMLDivElement>(null);
     const [time, setTime] = useState(.3);
     const set = useMemo(() => materialSet(data, path), [data.textures, path]);
@@ -149,7 +150,7 @@ export function ShaderPreview({ data, setData, path, bottom }: { data: PackData,
         </div>
     );
     const button = (name: "sun" | "moon", t: number) => (
-        <div className="barButton" data-action={"shader-" + name} title={name === "sun" ? "Day" : "Night"} onClick={() => setTime(t)}
+        <div className="barButton" data-action={"shader-" + name} title={name === "sun" ? L("Day") : L("Night")} onClick={() => setTime(t)}
             style={{ width: 22, height: 22, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
             <Icon name={name} size={12} color={(name === "sun") === (Math.sin(time * Math.PI * 2) > -.05) ? "var(--stressText)" : "var(--darkText)"} />
         </div>
@@ -158,16 +159,20 @@ export function ShaderPreview({ data, setData, path, bottom }: { data: PackData,
     return (
         <div data-shader-preview onWheel={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()} style={{
             position: "absolute", right: 12, bottom, width: 280, height: 300, zIndex: 2, display: "flex", flexDirection: "column",
-            border: "1px solid var(--subBorder)", backgroundColor: "var(--subSubBackground)"
+            border: "1px solid var(--subBorder)", backgroundColor: "var(--glass-subsub)"
         }}>
             <div ref={host} style={{ flex: 1, minHeight: 0, cursor: "grab" }} />
             <div style={{ display: "flex", alignItems: "center", gap: 4, height: 26, padding: "0 4px", borderTop: "1px solid var(--subBorder)" }}>
                 {button("sun", .3)}
                 {button("moon", .75)}
-                <input type="range" min={0} max={1000} value={Math.round(time * 1000)} data-field="shader-time" title="Time"
+                <input type="range" min={0} max={1000} value={Math.round(time * 1000)} data-field="shader-time" title={L("Time")}
                     onChange={e => setTime(+e.target.value / 1000)} style={{ flex: 1, minWidth: 0 }} />
                 {mapButton("lightbulb", "_s", set.spec, newLight)}
                 {mapButton("mesh", "_n", set.normal, flatNormal)}
+                <div className="barButton" data-action="shader-close" title={L("Close")} onClick={onClose}
+                    style={{ width: 22, height: 22, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
+                    <Icon name="xmark" size={11} />
+                </div>
             </div>
         </div>
     );

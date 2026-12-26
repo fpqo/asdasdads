@@ -9,6 +9,24 @@ html, body {
   width: 100%;
 }
 
+:root {
+  --glass: 100%;
+  --glass-primary: color-mix(in srgb, var(--primaryBackground) var(--glass), transparent);
+  --glass-sub: color-mix(in srgb, var(--subBackground) var(--glass), transparent);
+  --glass-subsub: color-mix(in srgb, var(--subSubBackground) var(--glass), transparent);
+  --glass-deco: color-mix(in srgb, var(--decorationBackground) var(--glass), transparent);
+  --glass-chosen: color-mix(in srgb, var(--chosenWindowButtonBackground) var(--glass), transparent);
+  --base-primaryBorder: var(--primaryBorder);
+  --base-subBorder: var(--subBorder);
+  --veil: 100%;
+  --veil-sub: color-mix(in srgb, var(--subBackground) var(--veil), transparent);
+  --veil-subsub: color-mix(in srgb, var(--subSubBackground) var(--veil), transparent);
+}
+
+body {
+  background: var(--paint-window, var(--primaryBackground));
+}
+
 #root {
   height: 100%;
   width: 100%;

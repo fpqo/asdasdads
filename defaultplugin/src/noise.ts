@@ -1,4 +1,5 @@
 import { lineDirs, lineOf } from "./seams";
+import { L as tr } from "./i18n";
 export type NoiseImage = { w: number, h: number, px: number[] };
 
 export function oklab(v: number): [number, number, number] {
@@ -214,7 +215,7 @@ export function clustering({ w, h, px }: NoiseImage) {
 export function learnStyle(img: NoiseImage): NoiseStyle {
     const { w, h, px } = img;
     const solid = px.filter(v => (v & 255) >= 128);
-    if (solid.length < 4) throw new Error("The reference has too few opaque pixels.");
+    if (solid.length < 4) throw new Error(tr("The reference has too few opaque pixels."));
     const counts = new Map<number, number>();
     for (const v of solid) counts.set(v >>> 0, (counts.get(v >>> 0) ?? 0) + 1);
     const colors = [...counts.keys()].sort((a, b) => oklab(a)[0] - oklab(b)[0]);
